@@ -41,6 +41,10 @@ embedded = []
 name = "hot_paths"
 harness = false
 
+[[bench]]
+name = "compare_pgcli"
+harness = false
+
 [dependencies]
 clap = "4"
 chrono.workspace = true
@@ -66,7 +70,7 @@ serde.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["ring","std"] }
 
 [target.'cfg(unix)'.dev-dependencies]
-nix = { version = "0.31", features = ["term"] }
+nix = { version = "0.31", features = ["resource", "term"] }
 
 [patch.crates-io]
 tokio-postgres = { path = "vendor/tokio-postgres" }
