@@ -1,0 +1,26 @@
+Named Queries are a way to save frequently used queries
+with a short name. Think of them as favorites.
+Examples:
+
+    # Save a new named query.
+    > \ns simple select * from abc where a is not Null;
+
+    # List all named queries.
+    > \n
+    +--------+----------------------------------------+
+    | Name   | Query                                  |
+    |--------+----------------------------------------|
+    | simple | SELECT * FROM xyzb where a is not null |
+    +--------+----------------------------------------+
+
+    # Run a named query.
+    > \n simple
+    +-----+
+    |   a |
+    |-----|
+    |  50 |
+    +-----+
+
+    # Delete a named query.
+    > \nd simple
+    simple: Deleted

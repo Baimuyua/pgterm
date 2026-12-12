@@ -1,0 +1,318 @@
+[
+  [
+    "",
+    false
+  ],
+  [
+    "   ",
+    false
+  ],
+  [
+    ";",
+    true
+  ],
+  [
+    ";;;",
+    true
+  ],
+  [
+    "SELECT 1",
+    false
+  ],
+  [
+    "SELECT 1;",
+    true
+  ],
+  [
+    "SELECT 1; SELECT 2;",
+    true
+  ],
+  [
+    "select 1; /*+ planner hint */",
+    false
+  ],
+  [
+    "-- comment;",
+    false
+  ],
+  [
+    "# a comment;",
+    false
+  ],
+  [
+    "--+ hint;",
+    true
+  ],
+  [
+    "select ';'",
+    false
+  ],
+  [
+    "select ';' from t;",
+    true
+  ],
+  [
+    "select 'it''s';",
+    true
+  ],
+  [
+    "select E'it\\'s';",
+    true
+  ],
+  [
+    "select (1;",
+    true
+  ],
+  [
+    "select /* foo;",
+    true
+  ],
+  [
+    "select \"open;",
+    true
+  ],
+  [
+    "select \"end; -- tail",
+    true
+  ],
+  [
+    "select 'open;",
+    false
+  ],
+  [
+    "select $1;",
+    true
+  ],
+  [
+    "select $;",
+    false
+  ],
+  [
+    "select $name;",
+    true
+  ],
+  [
+    "select foo$tag$z;",
+    true
+  ],
+  [
+    "select $$example;",
+    false
+  ],
+  [
+    "select $tag$begin; end$tag$;",
+    true
+  ],
+  [
+    "select $tag$..;$TAG$;",
+    false
+  ],
+  [
+    "select 1;\n -- hi",
+    true
+  ],
+  [
+    "select nil; /* x */ /* y */",
+    true
+  ],
+  [
+    "select \n1;\n/* multi\nline */",
+    true
+  ],
+  [
+    "CREATE FUNCTION f() RETURNS void AS $$ BEGIN PERFORM 'ok'; END; $$ LANGUAGE plpgsql;",
+    true
+  ],
+  [
+    "select '''';",
+    true
+  ],
+  [
+    "select +;",
+    true
+  ],
+  [
+    "select E';'",
+    false
+  ],
+  [
+    "/* a */ ;",
+    true
+  ],
+  [
+    "/* a */",
+    false
+  ],
+  [
+    "select \"it\"\"s\";",
+    true
+  ],
+  [
+    "select 😊;",
+    true
+  ],
+  [
+    "select 'é';",
+    true
+  ],
+  [
+    "select 1;",
+    true
+  ],
+  [
+    "select 1; -- trailing ;",
+    true
+  ],
+  [
+    "select 1; /* trailing ; */",
+    true
+  ],
+  [
+    "select 1;\n\t",
+    true
+  ],
+  [
+    "select 1;\n -- x\n-- y",
+    true
+  ],
+  [
+    "select 1; /* ; */ -- ok",
+    true
+  ],
+  [
+    "SELECT '中文';",
+    true
+  ],
+  [
+    "SELECT '中文'; -- trailing ;",
+    true
+  ],
+  [
+    "SELECT '中文'; /* trailing ; */",
+    true
+  ],
+  [
+    "SELECT '中文';\n\t",
+    true
+  ],
+  [
+    "SELECT '中文';\n -- x\n-- y",
+    true
+  ],
+  [
+    "SELECT '中文'; /* ; */ -- ok",
+    true
+  ],
+  [
+    "SELECT $x$hello;中文$x$;",
+    true
+  ],
+  [
+    "SELECT $x$hello;中文$x$; -- trailing ;",
+    true
+  ],
+  [
+    "SELECT $x$hello;中文$x$; /* trailing ; */",
+    true
+  ],
+  [
+    "SELECT $x$hello;中文$x$;\n\t",
+    true
+  ],
+  [
+    "SELECT $x$hello;中文$x$;\n -- x\n-- y",
+    true
+  ],
+  [
+    "SELECT $x$hello;中文$x$; /* ; */ -- ok",
+    true
+  ],
+  [
+    "CREATE TABLE \"名称\" (i int);",
+    true
+  ],
+  [
+    "CREATE TABLE \"名称\" (i int); -- trailing ;",
+    true
+  ],
+  [
+    "CREATE TABLE \"名称\" (i int); /* trailing ; */",
+    true
+  ],
+  [
+    "CREATE TABLE \"名称\" (i int);\n\t",
+    true
+  ],
+  [
+    "CREATE TABLE \"名称\" (i int);\n -- x\n-- y",
+    true
+  ],
+  [
+    "CREATE TABLE \"名称\" (i int); /* ; */ -- ok",
+    true
+  ],
+  [
+    "select 1",
+    false
+  ],
+  [
+    "select 1 -- trailing ;",
+    false
+  ],
+  [
+    "select 1 /* trailing ; */",
+    false
+  ],
+  [
+    "select 1\n\t",
+    false
+  ],
+  [
+    "select 1\n -- x\n-- y",
+    false
+  ],
+  [
+    "select 1 /* ; */ -- ok",
+    false
+  ],
+  [
+    "SELECT [--];",
+    true
+  ],
+  [
+    "select [foo; --];",
+    true
+  ],
+  [
+    "a[--];",
+    false
+  ],
+  [
+    "select $中文$';'$中文$;",
+    false
+  ],
+  [
+    "select $élève$;$élève$;",
+    true
+  ],
+  [
+    "select $à字$x$à字$;",
+    true
+  ],
+  [
+    "select 2$xxx$;",
+    false
+  ],
+  [
+    "select 2$$a;$$;",
+    false
+  ],
+  [
+    "select 1 -- hi\r ;",
+    true
+  ],
+  [
+    "select \u001c;\u001c",
+    true
+  ]
+]

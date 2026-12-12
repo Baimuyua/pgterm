@@ -1,0 +1,6 @@
+[
+  ["plus", "SELECT $1 + $2"],
+  ["args", "SELECT $*"],
+  ["items", "SELECT $1 FROM y WHERE name IN ($@)"],
+  ["plain", "SELECT 42"]
+]

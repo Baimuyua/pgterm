@@ -1,0 +1,61 @@
+:q	\q	1	1	\q	Quit pgcli.
+USE	\c	1	1	\c[onnect] database_name	Change to a new database.
+\!	\!	1	0	\! [command]	Pass commands to shell.
+\#	\#	1	0	\#	Refresh auto-completions.
+\?	\?	1	0	\?	Show Commands.
+\T	\T	1	0	\T [format]	Change the table format used to output results
+\c	\c	1	0	\c[onnect] database_name	Change to a new database.
+\cd	\cd	1	0	\cd [directory]	Change the current working directory.
+\connect	\c	1	1	\c[onnect] database_name	Change to a new database.
+\conninfo	\conninfo	1	0	\conninfo	Get connection details
+\copy	\copy	0	0	\copy [tablename] to/from [filename]	Copy data between a file and a table.
+\d	\d	1	0	\d[+] [pattern]	List or describe tables, views and sequences.
+\dD	\dD	1	0	\dD[+] [pattern]	List or describe domains.
+\dE	\dE	1	0	\dE[+] [pattern]	List foreign tables.
+\dF	\dF	1	0	\dF[+] [pattern]	List text search configurations.
+\dT	\dT	1	0	\dT[S+] [pattern]	List data types
+\db	\db	1	0	\db[+] [pattern]	List tablespaces.
+\ddp	\ddp	1	0	\ddp [pattern]	Lists default access privilege settings.
+\df	\df	1	0	\df[+] [pattern]	List functions.
+\di	\di	1	0	\di[+] [pattern]	List indexes.
+\dm	\dm	1	0	\dm[+] [pattern]	List materialized views.
+\dn	\dn	1	0	\dn[+] [pattern]	List schemas.
+\do	\do	1	1	\do[S] [pattern]	List operators.
+\dp	\dp	1	0	\dp [pattern]	List privileges.
+\ds	\ds	1	0	\ds[+] [pattern]	List sequences.
+\dt	\dt	1	0	\dt[+] [pattern]	List tables.
+\du	\du	1	0	\du[+] [pattern]	List roles.
+\dv	\dv	1	0	\dv[+] [pattern]	List views.
+\dx	\dx	1	0	\dx[+] [pattern]	List extensions.
+\e	\e	1	0	\e [file]	Edit the query with external editor.
+\echo	\echo	1	0	\echo [string]	Echo a string to stdout
+\ef	\ef	1	1	\ef [funcname [line]]	Edit the contents of the query buffer.
+\ev	\ev	1	1	\ev [viewname [line]]	Edit the contents of the query buffer.
+\h	\h	1	0	\h	Show SQL syntax and help.
+\i	\i	1	0	\i filename	Execute commands from file.
+\l	\l	1	0	\l[+] [pattern]	List databases.
+\list	\l	1	1	\l[+] [pattern]	List databases.
+\log-file	\log-file	1	0	\log-file [filename]	Log all query results to a logfile, in addition to the normal output destination.
+\ls	\ls	1	0	\ls [path]	List files in a directory.
+\n	\n	1	0	\n[+] [name] [param1 param2 ...]	List or execute named queries.
+\nd	\nd	1	0	\nd [name]	Delete a named query.
+\ne	\ne	1	0	\ne name	Edit a named query in the external editor.
+\np	\np	1	0	\np name_pattern	Print a named query.
+\nq	\nq	1	0	\nq	Toggle named query quiet mode (hide query text)
+\ns	\ns	1	0	\ns name query	Save a named query.
+\o	\o	1	0	\o [filename]	Send all query results to file.
+\pager	\pager	1	0	\pager [command]	Set PAGER. Print the query results via PAGER.
+\pset	\pset	1	0	\pset [key] [value]	A limited version of traditional \pset
+\q	\q	1	0	\q	Quit pgcli.
+\qecho	\qecho	1	0	\qecho [string]	Echo a string to the query output channel.
+\refresh	\refresh	1	0	\refresh	Refresh auto-completions.
+\sf	\sf	1	0	\sf[+] FUNCNAME	Show a function's definition.
+\timing	\timing	1	0	\timing	Toggle timing of commands.
+\v	\v	1	0	\v [on|off]	Toggle verbose errors.
+\watch	\watch	1	0	\watch [sec=2]	Execute query every `sec` seconds.
+\x	\x	1	0	\x	Toggle expanded output.
+\z	\dp	1	1	\dp [pattern]	List privileges.
+describe	\d	0	1	DESCRIBE [pattern]	
+exit	quit	0	1	quit	Quit pgcli.
+quit	quit	0	0	quit	Quit pgcli.
+use	\c	1	1	\c[onnect] database_name	Change to a new database.

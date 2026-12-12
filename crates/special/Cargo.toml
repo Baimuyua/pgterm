@@ -1,0 +1,15 @@
+[package]
+name = "pgcli-special"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Native handling of PostgreSQL client commands for pgcli"
+
+[dependencies]
+pgcli-sql-analysis.workspace = true
+postgres.workspace = true
+serde_json.workspace = true
+shlex.workspace = true
+fancy-regex = "0.18"

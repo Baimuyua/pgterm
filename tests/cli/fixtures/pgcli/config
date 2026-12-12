@@ -1,0 +1,10 @@
+[main]
+keyring = False
+use_local_timezone = False
+timing = False
+log_level = NONE
+destructive_statements_require_transaction = True
+
+[alias_dsn]
+local_test = host=127.0.0.1 port=55487 dbname=postgres user=postgres
+第二个 = dbname=example

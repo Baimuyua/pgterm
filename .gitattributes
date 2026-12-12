@@ -1,0 +1,4 @@
+* text=auto eol=lf
+vendor/** linguist-vendored
+# An empty final field in a TSV record still needs its delimiter.
+*.tsv whitespace=-blank-at-eol

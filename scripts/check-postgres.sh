@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Create a local, disposable PostgreSQL cluster with a random password and port.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export PGCLI_TEST_PASSWORD
+PGCLI_TEST_PASSWORD="$(openssl rand -hex 24)"
+container="$(POSTGRES_PASSWORD="$PGCLI_TEST_PASSWORD" docker run --rm -d --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD -p 127.0.0.1::5432 postgres:16-alpine)"
+trap 'docker stop "$container" >/dev/null' EXIT
+export PGCLI_TEST_PORT
+PGCLI_TEST_PORT="$(docker port "$container" 5432/tcp | awk -F: '{print $NF}')"
+for _ in {1..60}; do
+  if docker exec "$container" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+docker exec "$container" pg_isready -h 127.0.0.1 -U postgres
+cargo test --locked -p pgcli-completion --test postgres -- --ignored
+cargo test --locked -p pgcli --test cli -- --ignored

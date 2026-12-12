@@ -1,0 +1,62 @@
+[package]
+name = "pgcli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Interactive PostgreSQL client"
+
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["vendor/reedline", "vendor/tokio-postgres"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "BSD-3-Clause"
+publish = false
+
+[workspace.dependencies]
+pgcli-completion = { path = "crates/completion" }
+pgcli-connection = { path = "crates/connection" }
+pgcli-sql-analysis = { path = "crates/sql-analysis" }
+pgcli-sql-literals = { path = "crates/sql-literals" }
+pgcli-special = { path = "crates/special" }
+pgcli-terminal = { path = "crates/terminal" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+postgres = "0.19.15"
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+shlex = "2"
+unicode-width = "0.2"
+
+[[bench]]
+name = "hot_paths"
+harness = false
+
+[dependencies]
+clap = "4"
+chrono.workspace = true
+crossterm = "0.29"
+iana-time-zone = "0.1"
+pgcli-completion.workspace = true
+pgcli-connection.workspace = true
+pgcli-sql-analysis.workspace = true
+pgcli-special.workspace = true
+pgcli-terminal.workspace = true
+postgres.workspace = true
+serde_json.workspace = true
+shlex.workspace = true
+signal-hook = "0.3"
+tokio-postgres = { version = "0.7.19", features = ["pgcli-protocol-metadata"] }
+unicode-width.workspace = true
+
+[dev-dependencies]
+serde.workspace = true
+
+[patch.crates-io]
+tokio-postgres = { path = "vendor/tokio-postgres" }
