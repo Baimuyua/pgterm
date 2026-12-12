@@ -1,5 +1,5 @@
 [package]
-name = "pgcli-sql-analysis"
+name = "pgterm-sql-analysis"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -13,7 +13,7 @@ fn sql_identifier(s: &str) -> String {
 }
 
 pub(super) fn sql_statements(table: &Table, name: &str, sql: &str) -> String {
-    let name_of_table = pgcli_sql_analysis::tables::extract_tables(sql)
+    let name_of_table = pgterm_sql_analysis::tables::extract_tables(sql)
         .into_iter()
         .next()
         .map_or_else(

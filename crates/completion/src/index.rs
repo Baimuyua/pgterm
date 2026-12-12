@@ -1,7 +1,7 @@
 //! Derived names live exactly as long as the catalog snapshot. Search-path
 //! visibility and ranking still use the current session on every request.
 use crate::{Catalog, Settings, WORDS, names::escape};
-use pgcli_terminal::Candidate;
+use pgterm_terminal::Candidate;
 use std::{ops::Range, sync::OnceLock};
 
 #[derive(Default)]

@@ -1,4 +1,4 @@
-use super::table_lines;
+use super::{Colors, Table, colors::Paint, table_lines};
 use std::borrow::Cow;
 use unicode_width::UnicodeWidthStr;
 
@@ -12,18 +12,18 @@ fn border(widths: &[usize], (left, mid, right, stroke): Border, pad: usize) -> S
     format!("{left}{}{right}", cells.join(&mid.to_string()))
 }
 
-pub(super) fn aligned(headers: &[Cow<'_, str>], rows: &[Vec<Cow<'_, str>>], name: &str) -> String {
+pub(super) fn aligned(
+    headers: &[Cow<'_, str>],
+    rows: &[&[Cow<'_, str>]],
+    name: &str,
+    colors: Option<(&Colors, &Table)>,
+) -> String {
     let include_headers = name != "minimal" && !headers.is_empty();
-    let count = headers.len().max(rows.first().map_or(0, Vec::len));
+    let count = headers.len().max(rows.first().map_or(0, |row| row.len()));
     let mut widths = vec![0; count];
     for row in table_lines(headers, rows, include_headers) {
         for (i, value) in row.iter().enumerate().take(count) {
             widths[i] = widths[i].max(value.lines().map(UnicodeWidthStr::width).max().unwrap_or(0));
-        }
-    }
-    if matches!(name, "github" | "pipe") {
-        for w in &mut widths {
-            *w = (*w).max(3);
         }
     }
     let ascii = ('+', '+', '+', '-');
@@ -89,7 +89,8 @@ pub(super) fn aligned(headers: &[Cow<'_, str>], rows: &[Vec<Cow<'_, str>>], name
     };
     let between = between.map(|style| border(&widths, style, 1));
     let spaces = " ".repeat(widths.iter().copied().max().unwrap_or_default());
-    let mut out = String::new();
+    let estimated = (widths.iter().sum::<usize>() + count * 3 + 2).saturating_mul(rows.len());
+    let mut out = String::with_capacity(estimated.min(16 * 1024 * 1024));
     if name == "rst" {
         line(&mut out, &simple_line("="));
     }
@@ -97,11 +98,14 @@ pub(super) fn aligned(headers: &[Cow<'_, str>], rows: &[Vec<Cow<'_, str>>], name
         line(&mut out, &border(&widths, top, 1));
     }
     for (index, row) in table_lines(headers, rows, include_headers).enumerate() {
+        let paint = colors.map(|(colors, table)| {
+            colors.paint(table, index.checked_sub(usize::from(include_headers)))
+        });
         if row.iter().any(|v| v.contains('\n')) {
             let mut parts: Vec<_> = row.iter().map(|cell| cell.split('\n').peekable()).collect();
             while parts.iter_mut().any(|part| part.peek().is_some()) {
                 let cells = parts.iter_mut().map(|part| part.next().unwrap_or_default());
-                write_row(&mut out, cells, &widths, bar, &spaces);
+                write_row(&mut out, cells, &widths, bar, &spaces, paint);
                 // Ragged input may have additional columns outside the display range.
                 for part in parts.iter_mut().skip(count) {
                     part.next();
@@ -114,6 +118,7 @@ pub(super) fn aligned(headers: &[Cow<'_, str>], rows: &[Vec<Cow<'_, str>>], name
                 &widths,
                 bar,
                 &spaces,
+                paint,
             );
         }
         if include_headers && index == 0 {
@@ -158,6 +163,7 @@ fn write_row<'a>(
     widths: &[usize],
     bar: char,
     spaces: &str,
+    paint: Option<Paint<'_>>,
 ) {
     let start = out.len();
     let bare = bar == ' ';
@@ -174,7 +180,11 @@ fn write_row<'a>(
             out.push(' ');
         }
         let cell = cells.next().unwrap_or_default();
-        out.push_str(cell);
+        if let Some(paint) = paint {
+            paint.cell(out, i, cell);
+        } else {
+            out.push_str(cell);
+        }
         if !bare || i + 1 < widths.len() {
             out.push_str(&spaces[..width.saturating_sub(cell.width())]);
         }

@@ -1,4 +1,4 @@
-use pgcli_sql_analysis::meta::{
+use pgterm_sql_analysis::meta::{
     ColumnMetadata, ForeignKey, FunctionMetadata, FunctionRow, MissingArgumentNames, parse_defaults,
 };
 use std::collections::HashSet;

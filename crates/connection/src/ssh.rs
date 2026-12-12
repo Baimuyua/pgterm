@@ -1,5 +1,6 @@
 //! Authenticated forwarding for the lifetime of a connection and its replicas.
 //! The SSH endpoint is verified before any authentication material is offered.
+mod host_cert;
 use crate::{Options, params::home_file};
 use regex::Regex;
 use russh::{
@@ -36,6 +37,7 @@ pub(crate) fn select(options: &Options, host: &str) -> Result<Option<String>, St
 }
 
 struct Bastion {
+    trust: host_cert::Trust,
     host: String,
     port: u16,
 }
@@ -46,29 +48,16 @@ impl client::Handler for Bastion {
         &mut self,
         key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        let PublicKeyOrCertificate::PublicKey { key, .. } = key else {
-            // We do not implement OpenSSH's @cert-authority trust model.
-            return Ok(false);
+        let key = match key {
+            PublicKeyOrCertificate::Certificate(cert) => {
+                return Ok(self.trust.verify(cert, &self.host));
+            }
+            PublicKeyOrCertificate::PublicKey { key, .. } if !self.trust.revoked(key) => key,
+            _ => return Ok(false),
         };
         let Some(path) = home_file(".ssh/known_hosts") else {
             return Ok(false);
         };
-        // russh checks ordinary and hashed host names. Its parser skips marker
-        // lines, so independently reject keys marked as revoked.
-        let Ok(entries) = std::fs::read_to_string(&path) else {
-            return Ok(false);
-        };
-        for line in entries.lines() {
-            let mut fields = line.split_whitespace();
-            if fields.next() == Some("@revoked") {
-                let Some(Ok(revoked)) = fields.nth(2).map(keys::parse_public_key_base64) else {
-                    return Ok(false);
-                };
-                if key.key_data() == revoked.key_data() {
-                    return Ok(false);
-                }
-            }
-        }
         Ok(keys::check_known_hosts_path(&self.host, self.port, key, path).unwrap_or(false))
     }
 }
@@ -164,19 +153,24 @@ async fn authenticate(input: Credentials, prompt: bool) -> Result<client::Handle
         user,
         password,
     } = input;
+    let trust = home_file(".ssh/known_hosts")
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|entries| host_cert::Trust::parse(&entries, &host, port))
+        .ok_or("cannot verify SSH host using ~/.ssh/known_hosts")?;
+    let mut config = client::Config::default();
+    if trust.accepts_certificates() {
+        config.preferred.host_key_certificates = config.preferred.key.clone();
+    }
     let handler = Bastion {
+        trust,
         host: host.clone(),
         port,
     };
-    let mut session = client::connect(
-        Arc::new(client::Config::default()),
-        (host.as_str(), port),
-        handler,
-    )
-    .await
-    .map_err(|e| {
-        format!("SSH connection to {host}:{port} failed: {e} (check ~/.ssh/known_hosts)")
-    })?;
+    let mut session = client::connect(Arc::new(config), (host.as_str(), port), handler)
+        .await
+        .map_err(|e| {
+            format!("SSH connection to {host}:{port} failed: {e} (check ~/.ssh/known_hosts)")
+        })?;
     if let Some(password) = password {
         if session
             .authenticate_password(&user, password)

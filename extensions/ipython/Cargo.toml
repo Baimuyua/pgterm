@@ -1,0 +1,24 @@
+[package]
+name = "pgterm-ipython"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Optional native %pgterm extension for terminal IPython"
+
+[lib]
+name = "magic"
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[features]
+extension-module = ["dep:pgterm", "dep:pyo3", "dep:pyo3-build-config"]
+
+[dependencies]
+pgterm = { path = "../..", features = ["embedded"], optional = true }
+pyo3 = { version = "0.30", features = ["abi3-py39", "extension-module"], optional = true }
+
+[build-dependencies]
+pyo3-build-config = { version = "0.30", optional = true }

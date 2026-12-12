@@ -1,5 +1,5 @@
 [package]
-name = "pgcli-connection"
+name = "pgterm-connection"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,13 +9,18 @@ publish.workspace = true
 [dependencies]
 postgres.workspace = true
 percent-encoding = "2"
+pkcs8 = { version = "0.11", features = ["encryption", "pem"] }
 regex.workspace = true
+reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "rustls-tls-native-roots"] }
+serde_json.workspace = true
 rand = "0.10"
 rpassword = "7"
 russh = { version = "0.66", default-features = false, features = ["ring", "rsa", "hash-sha1", "cipher-aes-gcm", "key-encryption"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
+rustls-webpki = "0.103"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "io-util"] }
+tokio-postgres = "0.7.19"
 tokio-postgres-rustls = { version = "0.14", features = ["ring"] }
 url = "2"
 whoami = "2"

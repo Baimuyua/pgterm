@@ -1,5 +1,7 @@
 //! Render PostgreSQL's JSON plan as a tree in the interactive terminal.
-use pgcli::output::Table;
+mod details;
+use crate::output::Table;
+use details::{Metrics, children};
 use serde_json::Value;
 use std::fmt::Write;
 
@@ -16,7 +18,15 @@ pub fn render(table: &Table) -> Option<String> {
         let _ = writeln!(output, "○ Planning Time: {}", duration(planning));
         let _ = writeln!(output, "○ Execution Time: {}", duration(execution));
         let _ = writeln!(output, "┬");
-        node(root, "", true, execution, cost, &mut output);
+        node(
+            root,
+            "",
+            true,
+            execution,
+            cost,
+            Metrics::maxima(root),
+            &mut output,
+        );
     }
     if !table.status.is_empty() {
         output.push_str(&table.status);
@@ -54,35 +64,23 @@ fn node(
     last: bool,
     duration_total: f64,
     cost_total: f64,
+    max: Metrics,
     out: &mut String,
 ) {
-    let children = value
-        .get("Plans")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
-    let own_ms = number(value, "Actual Total Time")
-        - children
-            .iter()
-            .map(|c| number(c, "Actual Total Time"))
-            .sum::<f64>();
-    let own_ms = own_ms.max(0.0) * number(value, "Actual Loops");
-    let cost = number(value, "Total Cost")
-        - children
-            .iter()
-            .map(|c| number(c, "Total Cost"))
-            .sum::<f64>();
-    let cost = cost.max(0.0);
+    let children = children(value);
+    let stats = Metrics::of(value);
+    let (own_ms, cost) = (stats.ms, stats.cost);
     let label = value
         .get("Node Type")
         .and_then(Value::as_str)
         .unwrap_or("Plan");
-    let _ = writeln!(
+    let _ = write!(
         out,
         "{prefix}│\n{prefix}{}─⌠ {label}",
         if last { "└" } else { "├" }
     );
     let prefix = format!("{prefix}{}", if last { "  " } else { "│ " });
+    stats.annotate(max, value, label, &prefix, out);
     let _ = writeln!(
         out,
         "{prefix}│ ○ Duration: {} ({:.0}%)",
@@ -106,6 +104,9 @@ fn node(
         ("using", "Index Name"),
         ("condition", "Index Cond"),
         ("on", "Hash Cond"),
+        ("join", "Join Type"),
+        ("join filter", "Join Filter"),
+        ("merge", "Merge Cond"),
         ("filter", "Filter"),
         ("CTE", "CTE Name"),
     ] {
@@ -120,7 +121,38 @@ fn node(
             i + 1 == children.len(),
             duration_total,
             cost_total,
+            max,
             out,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn explains_outliers_estimates_predicates_and_outputs() {
+        let json = r#"[{"Plan":{"Node Type":"Limit","Actual Total Time":12,"Total Cost":25,"Actual Rows":1,"Actual Loops":1,"Plans":[
+            {"Node Type":"Seq Scan","Actual Total Time":10,"Actual Loops":1,"Total Cost":20,"Plan Rows":1,"Actual Rows":250,"Filter":"(x > 1)","Rows Removed by Filter":13,"Output":["x","y"]}
+        ]},"Execution Time":12}]"#;
+        let plan = render(&Table {
+            rows: vec![vec![Some(json.into())]],
+            ..Default::default()
+        })
+        .unwrap();
+        for text in [
+            "Seq Scan",
+            "slowest",
+            "costliest",
+            "largest",
+            "bad estimate",
+            "Underestimated",
+            "250x",
+            "13 rows",
+            "x + y",
+            "Scans",
+        ] {
+            assert!(plan.contains(text), "{text} missing from {plan}");
+        }
     }
 }

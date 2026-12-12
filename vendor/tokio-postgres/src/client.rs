@@ -661,6 +661,10 @@ impl Client {
     /// functionality to safely embed that data in the request. Do not form statements via string concatenation and pass
     /// them to this method!
     pub async fn simple_query(&self, query: &str) -> Result<Vec<SimpleQueryMessage>, Error> {
+        #[cfg(feature = "pgcli-protocol-metadata")]
+        if let Some(policy) = crate::row_limit::current() {
+            return policy.collect(self.simple_query_raw(query).await?).await;
+        }
         self.simple_query_raw(query).await?.try_collect().await
     }
 

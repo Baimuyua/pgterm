@@ -17,13 +17,30 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - run: rustup default stable
+      - name: Linux build and integration dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            libclang-dev pkg-config libkrb5-dev krb5-user krb5-kdc krb5-admin-server pgbouncer
       - run: cargo fmt --all -- --check
+      - run: cargo fmt --manifest-path vendor/tokio-postgres/Cargo.toml -- --check
+      - run: cargo fmt --manifest-path vendor/reedline/Cargo.toml -- --check
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - run: cargo test --workspace --locked
+      - run: cargo test --locked -p tokio-postgres --lib
       - run: cargo build --release --locked
-      - run: target/release/pgcli --version
+      - run: target/release/pgterm --version
+      - name: Prepare terminal IPython test host
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ipython"
+          "$RUNNER_TEMP/ipython/bin/pip" install -r extensions/ipython/requirements-test.txt
+          cargo clippy --locked -p pgterm-ipython --features extension-module -- -D warnings
       - name: PostgreSQL 16 integration
         if: runner.os == 'Linux'
         run: |
-          ./scripts/check-postgres.sh
+          PGCLI_TEST_IPYTHON="$RUNNER_TEMP/ipython/bin/ipython" ./scripts/check-postgres.sh
           ./crates/connection/check-postgres.sh
+          cargo test --locked --test pgbouncer -- --ignored
+          ./vendor/tokio-postgres/check-gss.sh

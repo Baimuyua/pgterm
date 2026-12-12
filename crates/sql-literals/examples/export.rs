@@ -1,5 +1,5 @@
 //! Export the embedded vocabulary in its original ordering.
-use pgcli_sql_literals::Lexicon;
+use pgterm_sql_literals::Lexicon;
 
 fn main() -> serde_json::Result<()> {
     let words = Lexicon::load()?;

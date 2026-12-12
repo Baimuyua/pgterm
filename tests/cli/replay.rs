@@ -11,6 +11,15 @@ struct Case {
     stderr: String,
 }
 
+// Keep the recorded pgcli output intact. Only change the executable name
+// in the usage banner, help hint and version option description.
+fn branded(output: &str) -> String {
+    output
+        .replace("Usage: pgcli [OPTIONS]", "Usage: pgterm [OPTIONS]")
+        .replace("Try 'pgcli --help'", "Try 'pgterm --help'")
+        .replace("Version of pgcli.", "Version of pgterm.")
+}
+
 fn replay(postgres: bool) -> usize {
     let mut count = 0;
     for line in include_str!("fixtures/cases.jsonl").lines() {
@@ -20,7 +29,7 @@ fn replay(postgres: bool) -> usize {
         }
         let home = Home::new();
         let out = home.cli(postgres).args(case.args).output().unwrap();
-        let expected = case.stdout.replace("@VERSION@", env!("CARGO_PKG_VERSION"));
+        let expected = branded(&case.stdout).replace("@VERSION@", env!("CARGO_PKG_VERSION"));
         assert_eq!(out.status.code(), Some(case.code), "{}", case.name);
         assert_eq!(
             String::from_utf8(out.stdout).unwrap(),
@@ -30,7 +39,7 @@ fn replay(postgres: bool) -> usize {
         );
         assert_eq!(
             String::from_utf8(out.stderr).unwrap(),
-            case.stderr,
+            branded(&case.stderr),
             "{} stderr",
             case.name
         );

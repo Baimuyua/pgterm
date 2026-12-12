@@ -1,0 +1,6 @@
+# Only for the opt-in terminal IPython integration test.
+ipython>=8,<10
+ipython-sql==0.5.0
+prettytable==3.11.0
+SQLAlchemy>=2,<3
+psycopg2-binary>=2.9,<3

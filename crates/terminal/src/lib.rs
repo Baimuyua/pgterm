@@ -1,4 +1,4 @@
-//! Native input and display components for the pgcli terminal.
+//! Native input and display components for the pgterm terminal.
 #![forbid(unsafe_code)]
 
 mod completion;
@@ -17,3 +17,4 @@ pub use editor::{Editor, Input, Settings};
 pub use keys::Modes;
 pub use prompt::{ConnectionInfo, DEFAULT_PROMPT, Transaction};
 pub use sql::{MultilineMode, enter_submits, sql_is_complete};
+pub use style::ansi_style;

@@ -2,12 +2,14 @@
 use super::{Flow, Session, configured_path, read_line};
 use crate::cli;
 use clap::ArgMatches;
-use pgcli_terminal::{Editor, Input, MultilineMode, Transaction};
-use std::{fs, sync::atomic::Ordering};
+use pgterm_terminal::{Editor, Input, MultilineMode, Transaction};
+use std::fs;
 
 impl Session {
     pub(super) fn interactive(&mut self, args: &ArgMatches) -> Result<(), String> {
-        let editor_settings = pgcli_terminal::Settings {
+        let editor_settings = pgterm_terminal::Settings {
+            wider_completion_menu: self.config.boolean("wider_completion_menu"),
+            min_num_menu_lines: self.config.main("min_num_menu_lines").parse().unwrap_or(4),
             multiline: self.config.boolean("multi_line"),
             multiline_mode: if self.config.main("multi_line_mode") == "safe" {
                 MultilineMode::Safe
@@ -31,15 +33,22 @@ impl Session {
             if let Some(parent) = history.parent().filter(|p| !p.as_os_str().is_empty()) {
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-            if let Ok(entries) = pgcli_terminal::history::read_history(history) {
+            if let Ok(entries) = pgterm_terminal::history::read_history(history) {
                 self.complete.load_history(&entries);
             }
         }
+        self.editing = true;
         self.refresh_catalog();
         let mut editor =
             Editor::with_completion_source(editor_settings, Box::new(self.complete.clone()))
                 .map_err(|e| e.to_string())?;
-        if !self.less_chatty {
+        if !self.less_chatty && self.virtual_database() {
+            println!(
+                "Server: PgBouncer\n{} (Rust) {}",
+                cli::ROOT,
+                env!("CARGO_PKG_VERSION")
+            );
+        } else if !self.less_chatty {
             let version: String = self
                 .conn
                 .client
@@ -48,24 +57,18 @@ impl Session {
                 .and_then(|r| r.try_get(0).ok())
                 .unwrap_or_default();
             println!(
-                "Server: PostgreSQL {version}\npgcli (Rust) {}",
+                "Server: PostgreSQL {version}\n{} (Rust) {}",
+                cli::ROOT,
                 env!("CARGO_PKG_VERSION")
             );
         }
-        if let Ok(row) = self.conn.client.query_one(
-            "SELECT pg_backend_pid(), current_setting('is_superuser')",
-            &[],
-        ) {
-            self.info.pid = row.try_get(0).ok();
-            self.info.superuser = row.try_get::<_, &str>(1).ok() == Some("on");
-        }
+        self.update_identity();
         loop {
-            self.quit = false;
             if let Some(prompt) = self.prompt_override.take() {
                 editor.set_prompt(prompt);
             }
             self.info.local_time = chrono::Local::now().format("%c").to_string();
-            match editor.read(&self.info, self.refresh.load(Ordering::Relaxed)) {
+            match editor.read(&self.info, self.refresh.running()) {
                 Ok(Input::End) => {
                     if self.allow_exit()? {
                         break;
@@ -73,8 +76,14 @@ impl Session {
                 }
                 Ok(Input::Interrupted) => continue,
                 Ok(Input::Submitted(sql)) => {
+                    #[cfg(feature = "embedded")]
+                    if self.capture_result && !matches!(sql.trim(), r"\q" | "quit" | "exit" | ":q")
+                    {
+                        self.return_table = None;
+                    }
                     self.explain = editor.modes().explain();
                     match self.batch(&sql, true, 0) {
+                        Ok(Flow::Edit(text)) => editor.set_buffer(text),
                         Ok(Flow::Quit) => {
                             if self.allow_exit()? {
                                 break;

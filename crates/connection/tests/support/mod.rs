@@ -1,5 +1,5 @@
 //! Disposable SSH bastion. Only the PostgreSQL test server can be forwarded.
-use pgcli_connection::Options;
+use pgterm_connection::Options;
 use russh::{
     Channel,
     keys::{Algorithm, PrivateKey, PublicKey, load_public_key},
@@ -81,6 +81,19 @@ pub(super) fn check_tunnel(home: &str, db_port: u16, mut options: Options) -> Re
     };
     let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
     let public = key.public_key().to_openssh().unwrap();
+    let ca = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+    let mut builder = russh::keys::ssh_key::certificate::Builder::new_with_random_nonce(
+        &mut rand::rng(),
+        key.public_key(),
+        0,
+        4_102_444_800,
+    )
+    .unwrap();
+    builder
+        .cert_type(russh::keys::ssh_key::certificate::CertType::Host)
+        .unwrap();
+    builder.valid_principal("127.0.0.1").unwrap();
+    let certificate = builder.sign(&ca).unwrap();
     let runtime = Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -91,6 +104,7 @@ pub(super) fn check_tunnel(home: &str, db_port: u16, mut options: Options) -> Re
         let port = listener.local_addr().unwrap().port();
         let config = Arc::new(server::Config {
             keys: vec![key],
+            certificates: vec![certificate],
             auth_rejection_time: Duration::from_millis(1),
             ..Default::default()
         });
@@ -136,6 +150,31 @@ pub(super) fn check_tunnel(home: &str, db_port: u16, mut options: Options) -> Re
         )
         .map_err(|e| e.to_string())?;
     assert!(row.get::<_, bool>(0));
+    // No ordinary host key in this file. A successful connection now requires a
+    // negotiated host certificate signed by the matching CA.
+    let authority = ca.public_key().to_openssh().unwrap();
+    let trusted = format!("@cert-authority {}", record(&authority));
+    fs::write(
+        &file,
+        format!(
+            "@cert-authority {}",
+            record(&other.public_key().to_openssh().unwrap())
+        ),
+    )
+    .unwrap();
+    rejected(&options)?;
+    for revoked in [&authority, &public] {
+        fs::write(&file, format!("{trusted}@revoked * {revoked}\n")).unwrap();
+        rejected(&options)?;
+    }
+    fs::write(&file, &trusted).unwrap();
+    let mut by_ca = options.connect()?.switch_database("template1")?;
+    let row = by_ca
+        .client
+        .query_one("SELECT current_database()", &[])
+        .map_err(|e| e.to_string())?;
+    assert_eq!(row.get::<_, String>(0), "template1");
+    fs::write(&file, record(&public)).unwrap();
     options.ssh_tunnel = Some(format!("ssh://agent@127.0.0.1:{port}"));
     assert_eq!(env::var_os("SSH_AUTH_SOCK").unwrap(), home.join("agent"));
     let mut by_agent = options.connect()?;

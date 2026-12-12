@@ -1,3 +1,4 @@
+use crate::output::{self, Format, Table};
 use crate::{
     cli,
     config::{self, Config},
@@ -5,28 +6,29 @@ use crate::{
 };
 use cancel::CancelWorker;
 use clap::ArgMatches;
-use pgcli::output::{self, Format, Table};
-use pgcli_completion::{Catalog, Completer};
-use pgcli_connection::{Connection, Options};
-use pgcli_special::{Pager, Settings};
-use pgcli_sql_analysis::warnings::WarningPolicy;
-use pgcli_terminal::ConnectionInfo;
+use pgterm_completion::{Catalog, Completer};
+use pgterm_connection::{Connection, Options};
+use pgterm_special::{Pager, Settings};
+use pgterm_sql_analysis::warnings::WarningPolicy;
+use pgterm_terminal::ConnectionInfo;
 use std::{
     env,
     fs::{self, OpenOptions},
     io::{self, IsTerminal, Read, Write},
     path::{Path, PathBuf},
     process::Command,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    thread::{self, JoinHandle},
 };
 
 mod batch;
 mod cancel;
+mod diagnostics;
+#[cfg(feature = "embedded")]
+mod embedded;
+#[cfg(feature = "embedded")]
+pub use embedded::Interactive;
 mod display;
+mod refresh;
+use diagnostics::{Diagnostics, Level};
 mod interactive;
 mod user_commands;
 
@@ -101,10 +103,7 @@ pub fn start(
         ssh_tunnels: cfg.section("ssh tunnels").to_vec(),
         ..Options::default()
     };
-    let conn = connection.connect()?;
-    let mut session = Session::new(cfg, connection, conn, &args, row_limit)?;
-    session.apply_timezone();
-    session.init(cli::value(&args, "init-command"))?;
+    let mut session = Session::connect(cfg, connection, &args, row_limit)?;
     if list {
         let rows = session.conn.client.query(
             "SELECT d.datname, pg_catalog.pg_get_userbyid(d.datdba), pg_catalog.pg_encoding_to_char(d.encoding), \
@@ -151,12 +150,14 @@ pub fn start(
         )?;
         println!("PONG");
     } else if args.contains_id("command") || args.contains_id("file") {
+        let mut proceed = true;
         for cmd in cli::values(&args, "command") {
             if session.batch(cmd, false, 0)? != Flow::Continue {
+                proceed = false;
                 break;
             }
         }
-        if !session.quit {
+        if proceed {
             for file in cli::values(&args, "file") {
                 let sql = fs::read_to_string(file).map_err(|e| e.to_string())?;
                 if session.batch(&sql, false, 0)? != Flow::Continue {
@@ -176,47 +177,74 @@ pub fn start(
     Ok(0)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 enum Flow {
+    Edit(String),
     Continue,
     Stop,
+    /// Subsequent statements require a session or transaction that no longer exists.
+    AbortBatch,
     Quit,
 }
 
 struct Session {
     config: Config,
+    diagnostics: Diagnostics,
     connection: Options,
     conn: Connection,
     info: ConnectionInfo,
     complete: Completer,
-    refresh: Arc<AtomicBool>,
-    refresh_task: Option<JoinHandle<()>>,
+    refresh: refresh::Refresh,
+    editing: bool,
     single_connection: bool,
     settings: Settings,
     format: String,
+    colors: Option<output::Colors>,
     row_limit: usize,
     output_file: Option<PathBuf>,
     log_file: Option<PathBuf>,
     tuples: bool,
     force: bool,
     explain: bool,
-    quit: bool,
+    hide_sql: bool,
     less_chatty: bool,
     warnings: WarningPolicy,
     previous: Option<String>,
+    #[cfg(feature = "embedded")]
+    return_table: Option<Table>,
+    #[cfg(feature = "embedded")]
+    capture_result: bool,
     prompt_override: Option<String>,
     cancel: CancelWorker,
 }
 
 impl Session {
+    fn connect(
+        cfg: Config,
+        options: Options,
+        args: &ArgMatches,
+        row_limit: Option<i64>,
+    ) -> Result<Self, String> {
+        let log = Diagnostics::new(&cfg)?;
+        let conn = options
+            .connect()
+            .inspect_err(|_| log.record(Level::Error, format_args!("Connection failed.")))?;
+        log.record(Level::Info, format_args!("Connected."));
+        let mut session = Self::new(cfg, options, conn, args, row_limit, log)?;
+        session.apply_timezone();
+        session.init(cli::value(args, "init-command"))?;
+        Ok(session)
+    }
+
     fn new(
         config: Config,
         connection: Options,
         mut conn: Connection,
         args: &ArgMatches,
         row_limit: Option<i64>,
+        diagnostics: Diagnostics,
     ) -> Result<Self, String> {
-        let mut completion_settings = pgcli_completion::Settings {
+        let mut completion_settings = pgterm_completion::Settings {
             generate_aliases: config.boolean("generate_aliases"),
             search_path_filter: config.boolean("search_path_filter"),
             qualify_columns: config.main("qualify_columns").into(),
@@ -230,7 +258,10 @@ impl Session {
                 .map_err(|error| error.to_string())?;
         }
         let casing_path = configured_path(config.main("casing_file"), "casing");
-        if config.boolean("generate_casing_file") && io::stdin().is_terminal() {
+        if config.boolean("generate_casing_file")
+            && io::stdin().is_terminal()
+            && !conn.database.eq_ignore_ascii_case("pgbouncer")
+        {
             if let Some(parent) = casing_path
                 .parent()
                 .filter(|parent| !parent.as_os_str().is_empty())
@@ -249,7 +280,7 @@ impl Session {
         }
         let complete = Completer::new(Catalog::default(), completion_settings);
         complete.set_commands(
-            pgcli_special::commands()
+            pgterm_special::commands()
                 .map(|(cmd, help)| (cmd.into(), help.into()))
                 .collect(),
         );
@@ -284,29 +315,48 @@ impl Session {
             .filter(|s| !s.is_empty())
             .map(config::expand);
         let info = info(&conn, connection.dsn_alias.as_deref());
+        let colors = (io::stdout().is_terminal()
+            && env::var_os("NO_COLOR").is_none()
+            && env::var("TERM").as_deref() != Ok("dumb"))
+        .then(|| {
+            let color =
+                |key| pgterm_terminal::ansi_style(config.get("colors", key).unwrap_or_default());
+            output::Colors {
+                header: color("output.header"),
+                odd: color("output.odd-row"),
+                even: color("output.even-row"),
+                null: color("output.null"),
+            }
+        });
         Ok(Self {
             less_chatty: config.boolean("less_chatty") || args.get_flag("less-chatty"),
             single_connection: config.boolean("always_use_single_connection")
                 || args.get_flag("single-connection"),
             format: config.main("table_format").into(),
+            colors,
             row_limit: row_limit
                 .and_then(|n| usize::try_from(n).ok())
                 .unwrap_or_else(|| config.main("row_limit").parse().unwrap_or(1000)),
             config,
+            diagnostics,
             connection,
             conn,
             info,
             complete,
-            refresh: Arc::new(AtomicBool::new(false)),
-            refresh_task: None,
+            refresh: refresh::Refresh::default(),
+            editing: false,
             settings,
             output_file: None,
             log_file: log,
             tuples: args.get_flag("tuples-only"),
             force: args.get_flag("yes"),
             explain: false,
-            quit: false,
+            hide_sql: false,
             previous: None,
+            #[cfg(feature = "embedded")]
+            return_table: None,
+            #[cfg(feature = "embedded")]
+            capture_result: false,
             prompt_override: None,
             warnings,
             cancel: CancelWorker::new().map_err(|e| e.to_string())?,
@@ -314,7 +364,7 @@ impl Session {
     }
 
     fn apply_timezone(&mut self) {
-        if !self.config.boolean("use_local_timezone") {
+        if self.virtual_database() || !self.config.boolean("use_local_timezone") {
             return;
         }
         if let Ok(local) = iana_time_zone::get_timezone() {
@@ -372,41 +422,19 @@ impl Session {
         Ok(())
     }
 
+    fn virtual_database(&self) -> bool {
+        self.conn.database.eq_ignore_ascii_case("pgbouncer")
+    }
+
     fn replace_connection(&mut self, connection: Connection) {
-        if let Some(task) = self.refresh_task.take() {
-            let _ = task.join();
-        }
+        self.refresh.invalidate();
         self.complete.reset_catalog();
         self.info = info(&connection, self.connection.dsn_alias.as_deref());
         self.conn = connection;
-    }
-
-    fn refresh_catalog(&mut self) {
-        if self.single_connection {
-            if let Ok(catalog) = Catalog::load(&mut self.conn.client) {
-                self.complete.replace_catalog(catalog);
-            }
-            return;
+        if self.editing {
+            self.update_identity();
+            self.refresh_catalog();
         }
-        if let Some(task) = self.refresh_task.take() {
-            let _ = task.join();
-        }
-        let Ok(mut connection) = self.conn.reconnect() else {
-            return;
-        };
-        let live_search_path = Catalog::current_search_path(&mut self.conn.client).ok();
-        let complete = self.complete.clone();
-        let running = self.refresh.clone();
-        running.store(true, Ordering::Relaxed);
-        self.refresh_task = Some(thread::spawn(move || {
-            if let Ok(mut catalog) = Catalog::load(&mut connection.client) {
-                if let Some(search_path) = live_search_path {
-                    catalog.search_path = search_path;
-                }
-                complete.replace_catalog(catalog);
-            }
-            running.store(false, Ordering::Relaxed);
-        }));
     }
 }
 
@@ -430,7 +458,7 @@ fn configured_path(value: &str, name: &str) -> PathBuf {
     }
 }
 
-fn append(path: &Path, value: &str) -> Result<(), String> {
+fn open_append(path: &Path) -> Result<fs::File, String> {
     let mut opts = OpenOptions::new();
     opts.create(true).append(true);
     #[cfg(unix)]
@@ -438,9 +466,7 @@ fn append(path: &Path, value: &str) -> Result<(), String> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    opts.open(path)
-        .and_then(|mut f| f.write_all(value.as_bytes()))
-        .map_err(|e| e.to_string())
+    opts.open(path).map_err(|e| e.to_string())
 }
 
 fn local_program(command: &str) -> io::Result<Command> {

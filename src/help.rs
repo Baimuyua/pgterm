@@ -23,10 +23,7 @@ pub fn render() -> String {
         .map(|(label, _)| label.len())
         .max()
         .unwrap_or_default();
-    let mut output = format!(
-        "Usage: {} [OPTIONS] [DBNAME] [USERNAME]\n\nOptions:\n",
-        crate::cli::ROOT
-    );
+    let mut output = format!("{}\n\nOptions:\n", crate::cli::USAGE);
     let indent = " ".repeat(width + 4);
     for (label, description) in entries {
         let _ = write!(output, "  {label:width$}  ");

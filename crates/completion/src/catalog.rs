@@ -1,5 +1,5 @@
 //! Load a catalog on the caller's connection. No database access happens while typing.
-use pgcli_sql_analysis::meta::{ColumnMetadata, ForeignKey, FunctionMetadata, FunctionRow};
+use pgterm_sql_analysis::meta::{ColumnMetadata, ForeignKey, FunctionMetadata, FunctionRow};
 use postgres::{Client, Error};
 use serde::Deserialize;
 

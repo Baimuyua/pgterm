@@ -1,7 +1,7 @@
 //! Run with `cargo bench --locked --bench hot_paths`. No server or TTY needed.
-use pgcli::output::{Format, Table};
-use pgcli_completion::{Catalog, Completer, Relation, Settings};
-use pgcli_sql_analysis::lexer::{Kind, tokens};
+use pgterm::output::{Format, Table};
+use pgterm_completion::{Catalog, Completer, Relation, Settings};
+use pgterm_sql_analysis::lexer::{Kind, tokens};
 use std::{
     hint::black_box,
     time::{Duration, Instant},

@@ -1,13 +1,17 @@
+mod brackets;
+
 use crate::{
     sql::{Kind, tokens},
-    style::{apply_style, parse_color},
+    style::{apply_style, configured_style, parse_color},
 };
 use nu_ansi_term::Style;
-use pgcli_sql_literals::WORDS;
+use pgterm_sql_literals::WORDS;
 use reedline::{Highlighter, StyledText};
 
 pub(crate) struct SqlHighlighter {
     styles: [Style; 5],
+    bracket_cursor: Style,
+    bracket_other: Style,
 }
 
 impl SqlHighlighter {
@@ -36,12 +40,22 @@ impl SqlHighlighter {
             };
             apply_style(&mut styles[index], spec);
         }
-        Self { styles }
+        Self {
+            styles,
+            bracket_cursor: configured_style(
+                overrides,
+                "matching-bracket.cursor",
+                "#ff8888 bg:#880000",
+            ),
+            bracket_other: configured_style(
+                overrides,
+                "matching-bracket.other",
+                "#000000 bg:#aacccc",
+            ),
+        }
     }
-}
 
-impl Highlighter for SqlHighlighter {
-    fn highlight(&self, line: &str, _: usize) -> StyledText {
+    fn syntax(&self, line: &str) -> StyledText {
         let mut output = StyledText::new();
         for token in tokens(line) {
             let text = token.text;
@@ -63,9 +77,42 @@ impl Highlighter for SqlHighlighter {
     }
 }
 
+impl Highlighter for SqlHighlighter {
+    fn highlight(&self, line: &str, cursor: usize) -> StyledText {
+        let mut output = self.syntax(line);
+        if let Some((active, partner)) = brackets::matching_pair(line, cursor) {
+            output.style_range(active, active + 1, self.bracket_cursor);
+            output.style_range(partner, partner + 1, self.bracket_other);
+        }
+        output
+    }
+
+    fn highlight_submitted(&self, line: &str, _: usize) -> StyledText {
+        self.syntax(line)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bracket_colors_apply_to_both_ends_only_while_editing() {
+        let h = SqlHighlighter::new(
+            "default",
+            &[("matching-bracket.cursor".into(), "bold".into())],
+        );
+        let sql = "SELECT (表[1])";
+        let styled = h.highlight(sql, sql.len());
+        assert!(styled.buffer.contains(&(h.bracket_cursor, ")".into())));
+        assert!(h.bracket_cursor.is_bold);
+        assert!(styled.buffer.contains(&(h.bracket_other, "(".into())));
+        assert_eq!(
+            h.highlight_submitted(sql, sql.len()).buffer,
+            h.syntax(sql).buffer
+        );
+    }
+
     #[test]
     fn styling_does_not_change_the_buffer() {
         let highlighter = SqlHighlighter::new("default", &[]);

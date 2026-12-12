@@ -208,9 +208,22 @@ impl SearchQuery {
     }
 }
 
+/// Finds a matching byte range in the original command, for both Ctrl-R
+/// filtering and highlighting. A nonempty query must advance the range.
+pub type SubstringSearch = fn(&str, &str) -> Option<std::ops::Range<usize>>;
+
+pub(crate) fn exact_substring(line: &str, query: &str) -> Option<std::ops::Range<usize>> {
+    line.find(query).map(|start| start..start + query.len())
+}
+
 /// Represents a history file or database
 /// Data could be stored e.g. in a plain text file, in a `JSONL` file, in a `SQLite` database
 pub trait History: Send {
+    /// The substring search used for reverse history lookup.
+    fn substring_search(&self) -> SubstringSearch {
+        exact_substring
+    }
+
     /// save a history item to the database
     /// if given id is None, a new id is created and set in the return value
     /// if given id is Some, the existing entry is updated

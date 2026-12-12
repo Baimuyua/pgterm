@@ -7,9 +7,10 @@ mod sqlite_backed;
 #[cfg(feature = "_sqlite")]
 pub use sqlite_backed::SqliteBackedHistory;
 
+pub(crate) use base::exact_substring;
 pub use base::{
     CommandLineSearch, History, HistoryNavigationQuery, JsonFilterValue, SearchDirection,
-    SearchFilter, SearchQuery,
+    SearchFilter, SearchQuery, SubstringSearch,
 };
 pub use cursor::HistoryCursor;
 pub use item::{

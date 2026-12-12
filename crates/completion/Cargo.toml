@@ -1,16 +1,16 @@
 [package]
-name = "pgcli-completion"
+name = "pgterm-completion"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "PostgreSQL catalog and context-sensitive completion for pgcli"
+description = "PostgreSQL catalog and context-sensitive completion for pgterm"
 
 [dependencies]
-pgcli-sql-analysis.workspace = true
-pgcli-sql-literals.workspace = true
-pgcli-terminal.workspace = true
+pgterm-sql-analysis.workspace = true
+pgterm-sql-literals.workspace = true
+pgterm-terminal.workspace = true
 postgres.workspace = true
 regex.workspace = true
 serde.workspace = true

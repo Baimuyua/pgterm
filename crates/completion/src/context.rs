@@ -3,14 +3,14 @@ use crate::{
     objects::Usage,
     rank::{Item, Matches},
 };
-use pgcli_sql_analysis::{
+use pgterm_sql_analysis::{
     ctes::isolate_query_ctes,
     lexer::{Kind, Token, tokens},
     meta::TableMetadata,
     tables::{TableReference, extract_tables},
     utils::{WordCharacters, last_word},
 };
-use pgcli_terminal::Candidate;
+use pgterm_terminal::Candidate;
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

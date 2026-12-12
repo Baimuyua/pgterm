@@ -478,6 +478,7 @@ pub struct Painter {
     /// Rows a menu can take below the reserved status line while the whole
     /// block stays on the screen. Meaningless while `status_rows` is 0.
     menu_room: u16,
+    pub(crate) menu_reserve: u16,
     pub(crate) status_at_bottom: bool,
     bottom_status_drawn: bool,
 }
@@ -502,6 +503,7 @@ impl Painter {
             bottom_confirmed_at: None,
             status_rows: 0,
             menu_room: 0,
+            menu_reserve: 0,
             status_at_bottom: false,
             bottom_status_drawn: false,
         }
@@ -620,7 +622,7 @@ impl Painter {
     /// `None` without a status line, where a menu taller than the screen takes
     /// the large-buffer path, and when it would be cut shorter than
     /// `min_rows`: the menu keeps its height and takes the status rows back.
-    pub(crate) fn menu_room_below_status(&self, min_rows: u16) -> Option<u16> {
+    pub fn menu_room_below_status(&self, min_rows: u16) -> Option<u16> {
         (self.status_rows > 0 && self.menu_room >= min_rows).then_some(self.menu_room)
     }
 
@@ -994,7 +996,14 @@ impl Painter {
         } else {
             0
         };
-        let required_lines = block_rows + status_rows;
+        // Keep the prompt steady when a popup opens near the bottom. Count
+        // real menu rows toward the reserve and never force large-buffer mode
+        // just for empty space, even for an oversized configuration value.
+        let reserve = lines_before_cursor
+            .saturating_add(self.menu_reserve)
+            .saturating_add(status_rows)
+            .min(screen_height.saturating_sub(1));
+        let required_lines = (block_rows + status_rows).max(reserve);
 
         // Cursor queries above must finish before the frame begins. End the frame even if
         // drawing fails, so a recoverable write error cannot leave updates suspended.

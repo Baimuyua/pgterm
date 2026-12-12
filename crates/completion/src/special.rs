@@ -3,7 +3,7 @@ use crate::{
     objects::Usage,
     rank::{Item, Matches},
 };
-use pgcli_terminal::Candidate;
+use pgterm_terminal::Candidate;
 use std::{
     env, fs,
     path::{Path, PathBuf},

@@ -48,7 +48,12 @@ pub const OPTIONS: &[(&str, Option<char>, Kind, &str)] = &[
         Flag,
         "Do not use a separate connection for completions.",
     ),
-    ("version", Some('v'), Flag, "Version of pgcli."),
+    (
+        "version",
+        Some('v'),
+        Flag,
+        concat!("Version of ", env!("CARGO_PKG_NAME"), "."),
+    ),
     ("dbname", Some('d'), Text, "database name to connect to."),
     ("pgclirc", None, File, "Location of pgclirc file."),
     (

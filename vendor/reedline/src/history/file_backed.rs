@@ -32,6 +32,7 @@ pub struct FileBackedHistory {
     file: Option<PathBuf>,
     len_on_disk: usize, // Keep track what was previously written to disk
     session: Option<HistorySessionId>,
+    substring_search: super::SubstringSearch,
 }
 
 impl Default for FileBackedHistory {
@@ -52,6 +53,10 @@ fn decode_entry(s: &str) -> String {
 }
 
 impl History for FileBackedHistory {
+    fn substring_search(&self) -> super::SubstringSearch {
+        self.substring_search
+    }
+
     /// only saves a value if it's different than the last value
     fn save(&mut self, h: HistoryItem) -> Result<HistoryItem> {
         let entry = h.command_line;
@@ -138,7 +143,7 @@ impl History for FileBackedHistory {
         let filter = |(idx, cmd): (usize, &String)| {
             if !match &query.filter.command_line {
                 Some(CommandLineSearch::Prefix(p)) => cmd.starts_with(p),
-                Some(CommandLineSearch::Substring(p)) => cmd.contains(p),
+                Some(CommandLineSearch::Substring(p)) => (self.substring_search)(cmd, p).is_some(),
                 Some(CommandLineSearch::Exact(p)) => cmd == p,
                 None => true,
             } {
@@ -305,7 +310,15 @@ impl FileBackedHistory {
             file: None,
             len_on_disk: 0,
             session: None,
+            substring_search: super::exact_substring,
         })
+    }
+
+    /// Customize Ctrl-R matching without changing prefix suggestions or exact queries.
+    #[must_use]
+    pub fn with_substring_search(mut self, search: super::SubstringSearch) -> Self {
+        self.substring_search = search;
+        self
     }
 
     /// Creates a new history with an associated history file.

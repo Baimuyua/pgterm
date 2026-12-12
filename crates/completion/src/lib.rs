@@ -14,8 +14,8 @@ pub use catalog::{Catalog, Relation};
 use history::History;
 use index::Index;
 pub use names::Settings;
-use pgcli_sql_literals::WORDS;
-use pgcli_terminal::{Candidate, CompletionSource};
+use pgterm_sql_literals::WORDS;
+use pgterm_terminal::{Candidate, CompletionSource};
 use rank::Matches;
 use std::sync::{Arc, OnceLock, RwLock, RwLockWriteGuard};
 
@@ -60,6 +60,18 @@ impl Completer {
             .case(name)
             .to_owned()
     }
+    /// Read outside the write lock. Replace all names, including deletions.
+    pub fn reload_casing(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let mut settings = Settings::default();
+        match settings.load_casing(path) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
+        }
+        self.write().settings.casing = settings.casing;
+        Ok(())
+    }
+
     pub fn set_search_path(&self, schemas: Vec<String>) {
         self.write().catalog.search_path = schemas;
     }

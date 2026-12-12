@@ -1,5 +1,5 @@
 use crate::WORDS;
-use pgcli_sql_analysis::tables::TableReference;
+use pgterm_sql_analysis::tables::TableReference;
 use serde::Deserialize;
 use std::{
     collections::{HashMap, HashSet},

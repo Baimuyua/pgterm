@@ -1,4 +1,4 @@
-use pgcli_terminal::{
+use pgterm_terminal::{
     ConnectionInfo, DEFAULT_PROMPT, MultilineMode, Transaction, enter_submits, sql_is_complete,
 };
 

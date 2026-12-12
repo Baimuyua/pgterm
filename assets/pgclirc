@@ -69,8 +69,8 @@ generate_aliases = False
 alias_map_file =
 
 # log_file location.
-# In Unix/Linux: ~/.config/pgcli/log
-# In Windows: %USERPROFILE%\AppData\Local\dbcli\pgcli\log
+# In Unix/Linux: ~/.config/pgterm/log
+# In Windows: %USERPROFILE%\AppData\Local\dbcli\pgterm\log
 # %USERPROFILE% is typically C:\Users\{username}
 log_file = default
 
@@ -78,8 +78,8 @@ log_file = default
 keyword_casing = auto
 
 # casing_file location.
-# In Unix/Linux: ~/.config/pgcli/casing
-# In Windows: %USERPROFILE%\AppData\Local\dbcli\pgcli\casing
+# In Unix/Linux: ~/.config/pgterm/casing
+# In Windows: %USERPROFILE%\AppData\Local\dbcli\pgterm\casing
 # %USERPROFILE% is typically C:\Users\{username}
 casing_file = default
 
@@ -91,8 +91,8 @@ generate_casing_file = False
 case_column_headers = True
 
 # history_file location.
-# In Unix/Linux: ~/.config/pgcli/history
-# In Windows: %USERPROFILE%\AppData\Local\dbcli\pgcli\history
+# In Unix/Linux: ~/.config/pgterm/history
+# In Windows: %USERPROFILE%\AppData\Local\dbcli\pgterm\history
 # %USERPROFILE% is typically C:\Users\{username}
 history_file = default
 
@@ -252,7 +252,7 @@ output.null = "#808080"
 # ver = "SELECT version()"
 
 # Here's where you can provide a list of connection string aliases.
-# You can use it by passing the -D option. `pgcli -D example_dsn`
+# You can use it by passing the -D option. `pgterm -D example_dsn`
 [alias_dsn]
 # example_dsn = postgresql://[user[:password]@][netloc][:port][/dbname]
 

@@ -1,4 +1,4 @@
-use pgcli_completion::{Catalog, Completer, Settings};
+use pgterm_completion::{Catalog, Completer, Settings};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 

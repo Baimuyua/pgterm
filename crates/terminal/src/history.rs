@@ -5,8 +5,37 @@ use reedline::{DefaultHinter, Hinter, History};
 use std::{
     fs::{File, OpenOptions},
     io::{self, BufRead, BufReader, Write},
+    ops::Range,
     path::Path,
 };
+
+/// Return offsets into the original SQL, even when lowercasing a character
+/// changes its UTF-8 length. Avoid allocating a copy of each history entry.
+pub(crate) fn find_ignoring_case(line: &str, query: &str) -> Option<Range<usize>> {
+    fn same(a: char, b: char) -> bool {
+        if a.is_ascii() && b.is_ascii() {
+            a.eq_ignore_ascii_case(&b)
+        } else {
+            a == b || a.to_lowercase().eq(b.to_lowercase())
+        }
+    }
+    let mut chars = query.chars();
+    let Some(first) = chars.next() else {
+        return Some(0..0);
+    };
+    line.char_indices().find_map(|(start, ch)| {
+        if !same(ch, first) {
+            return None;
+        }
+        let mut rest = line[start + ch.len_utf8()..].chars();
+        for wanted in chars.clone() {
+            if !same(rest.next()?, wanted) {
+                return None;
+            }
+        }
+        Some(start..line.len() - rest.as_str().len())
+    })
+}
 
 pub(crate) struct HistoryHinter {
     inner: DefaultHinter,
@@ -108,6 +137,31 @@ pub fn append_history(path: &Path, sql: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reedline::{FileBackedHistory, HistoryItem, SearchQuery};
+
+    #[test]
+    fn reverse_search_matches_case_without_changing_sql_or_hints() {
+        let mut history = FileBackedHistory::default().with_substring_search(find_ignoring_case);
+        for line in ["SELECT 店名", "show all", "select 'Été'"] {
+            history.save(HistoryItem::from_command_line(line)).unwrap();
+        }
+        let matches = history
+            .search(SearchQuery::all_that_contain_rev("SeLeCt".into()))
+            .unwrap();
+        assert_eq!(matches.len(), 2);
+        assert_eq!(matches[0].command_line, "select 'Été'");
+        assert_eq!(matches[1].command_line, "SELECT 店名");
+        assert_eq!(find_ignoring_case("店 Kelvin", "Kel"), Some(4..9));
+        assert_eq!(find_ignoring_case("Été", "éTÉ"), Some(0..5));
+        assert_eq!(find_ignoring_case("Été", "e"), None);
+        assert_eq!(find_ignoring_case("Été", ""), Some(0..0));
+        assert!(
+            history
+                .search(SearchQuery::last_with_prefix("SELECT '".into(), None))
+                .unwrap()
+                .is_empty()
+        );
+    }
     #[test]
     fn historical_files() {
         let src = b"# date\n+\xe4\xb8\xad\n++word\n+\n\n# date\n+\xff\n# ignored\n+abc";

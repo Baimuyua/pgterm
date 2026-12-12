@@ -2,7 +2,7 @@
 //! TLS handshakes still have to prove possession of the certificate's private
 //! key. Do not replace the signature verifiers with unconditional assertions.
 use rustls::{
-    DigitallySignedStruct, Error, RootCertStore, SignatureScheme,
+    CertificateError, DigitallySignedStruct, Error, OtherError, RootCertStore, SignatureScheme,
     client::{
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
         verify_server_cert_signed_by_trust_anchor,
@@ -11,6 +11,10 @@ use rustls::{
     pki_types::{CertificateDer, ServerName, UnixTime},
     server::ParsedCertificate,
 };
+use std::sync::Arc;
+use webpki::{
+    CertRevocationList, EndEntityCert, ExpirationPolicy, KeyUsage, RevocationOptionsBuilder,
+};
 
 #[derive(Debug)]
 pub(super) struct WithoutHostname {
@@ -18,6 +22,19 @@ pub(super) struct WithoutHostname {
     /// file means that the peer's identity is not authenticated.
     pub roots: Option<RootCertStore>,
     pub algorithms: WebPkiSupportedAlgorithms,
+    pub crls: Vec<CertRevocationList<'static>>,
+}
+
+fn certificate_error(error: webpki::Error) -> Error {
+    match error {
+        webpki::Error::CertRevoked => CertificateError::Revoked,
+        webpki::Error::CrlExpired { time, next_update } => {
+            CertificateError::ExpiredRevocationListContext { time, next_update }
+        }
+        webpki::Error::UnknownRevocationStatus => CertificateError::UnknownRevocationStatus,
+        other => CertificateError::Other(OtherError(Arc::new(other))),
+    }
+    .into()
 }
 
 impl ServerCertVerifier for WithoutHostname {
@@ -29,8 +46,29 @@ impl ServerCertVerifier for WithoutHostname {
         _: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, Error> {
-        let cert = ParsedCertificate::try_from(end_entity)?;
-        if let Some(roots) = &self.roots {
+        if !self.crls.is_empty() {
+            // rustls's chain-only helper has no CRL argument. Use the same
+            // webpki chain verifier with serverAuth, strict status and expiry.
+            let roots = self.roots.as_ref().ok_or(CertificateError::UnknownIssuer)?;
+            let crls: Vec<_> = self.crls.iter().collect();
+            let revocation = RevocationOptionsBuilder::new(&crls)
+                .map_err(|_| CertificateError::UnknownRevocationStatus)?
+                .with_expiration_policy(ExpirationPolicy::Enforce)
+                .build();
+            EndEntityCert::try_from(end_entity)
+                .map_err(certificate_error)?
+                .verify_for_usage(
+                    self.algorithms.all,
+                    &roots.roots,
+                    intermediates,
+                    now,
+                    KeyUsage::server_auth(),
+                    Some(revocation),
+                    None,
+                )
+                .map_err(certificate_error)?;
+        } else if let Some(roots) = &self.roots {
+            let cert = ParsedCertificate::try_from(end_entity)?;
             verify_server_cert_signed_by_trust_anchor(
                 &cert,
                 roots,
@@ -38,6 +76,8 @@ impl ServerCertVerifier for WithoutHostname {
                 now,
                 self.algorithms.all,
             )?;
+        } else {
+            ParsedCertificate::try_from(end_entity)?;
         }
         Ok(ServerCertVerified::assertion())
     }

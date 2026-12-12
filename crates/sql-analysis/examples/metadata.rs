@@ -1,5 +1,5 @@
 //! Read function or table metadata from JSON lines and print the analyzed fields.
-use pgcli_sql_analysis::meta::{ColumnMetadata, FunctionMetadata, FunctionRow, TableMetadata};
+use pgterm_sql_analysis::meta::{ColumnMetadata, FunctionMetadata, FunctionRow, TableMetadata};
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
 

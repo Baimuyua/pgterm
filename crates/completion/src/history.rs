@@ -1,5 +1,5 @@
 use crate::WORDS;
-use pgcli_sql_analysis::lexer::tokens;
+use pgterm_sql_analysis::lexer::tokens;
 use std::{collections::HashMap, sync::LazyLock};
 
 // SQL keywords may overlap ("REFRESH MATERIALIZED VIEW", "MATERIALIZED VIEW").

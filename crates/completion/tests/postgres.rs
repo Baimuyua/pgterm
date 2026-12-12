@@ -1,5 +1,5 @@
 //! Run with scripts/check-postgres.sh against a disposable local server.
-use pgcli_completion::{Catalog, Completer, Settings};
+use pgterm_completion::{Catalog, Completer, Settings};
 use postgres::{Client, NoTls};
 use std::env;
 

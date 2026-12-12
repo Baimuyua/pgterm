@@ -3,7 +3,7 @@ mod support;
 #[path = "support/tls.rs"]
 mod tls;
 
-use pgcli_connection::Options;
+use pgterm_connection::Options;
 use std::{env, thread, time::Duration};
 
 #[test]
@@ -22,10 +22,18 @@ fn authenticated_pg_session() -> Result<(), String> {
     assert_eq!(conn.service.as_deref(), Some("testing"));
     assert_eq!(conn.port, port);
     assert_eq!(conn.host, "pgcli.test");
-    let row = conn.client.query_one("SELECT ssl, current_database(), current_setting('application_name') FROM pg_stat_ssl WHERE pid=pg_backend_pid()", &[]).map_err(|e| e.to_string())?;
-    assert!(row.get::<_, bool>(0));
-    assert_eq!(row.get::<_, &str>(1), "postgres");
-    assert_eq!(row.get::<_, &str>(2), "pgcli test");
+    let mut switched = conn.switch_database("template1")?;
+    for (active, expected) in [(&mut conn, "postgres"), (&mut switched, "template1")] {
+        let row = active.client.query_one(
+            "SELECT ssl, current_database(), current_setting('application_name') FROM pg_stat_ssl WHERE pid=pg_backend_pid()",
+            &[],
+        ).map_err(|e| e.to_string())?;
+        assert!(row.get::<_, bool>(0));
+        assert_eq!(row.get::<_, &str>(1), expected);
+        assert_eq!(row.get::<_, &str>(2), "pgcli test");
+        assert_eq!(active.database, expected);
+        assert_eq!(active.service.as_deref(), Some("testing"));
+    }
     conn.client.batch_execute("DO $$ BEGIN RAISE NOTICE 'first' USING DETAIL = 'detail'; RAISE NOTICE 'second'; END $$;").map_err(|e| e.to_string())?;
     assert_eq!(conn.notices(), ["first", "detail", "second"]);
     assert!(conn.notices().is_empty());
@@ -83,6 +91,7 @@ fn authenticated_pg_session() -> Result<(), String> {
     .connect()?;
     assert_eq!(clear.database, "postgres");
     tls::check_modes(&mut conn, port, &home)?;
+    tls::check_client_auth_and_revocation(&mut conn, port, &home)?;
     support::check_tunnel(&home, port, settings)
 }
 

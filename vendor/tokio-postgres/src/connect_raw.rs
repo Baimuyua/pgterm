@@ -1,5 +1,5 @@
 use crate::codec::{BackendMessage, BackendMessages, FrontendMessage, PostgresCodec};
-use crate::config::{self, Config};
+use crate::config::{self, AuthMethod, Config};
 use crate::connect_tls::connect_tls;
 use crate::maybe_tls_stream::MaybeTlsStream;
 use crate::tls::{TlsConnect, TlsStream};
@@ -20,6 +20,11 @@ use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::codec::Framed;
+
+mod gss;
+pub(crate) mod oauth;
+#[cfg(all(test, feature = "runtime"))]
+mod tests;
 
 pub struct StartupStream<S, T> {
     inner: Framed<MaybeTlsStream<S, T>, PostgresCodec>,
@@ -82,7 +87,7 @@ where
 pub async fn connect_raw<S, T>(
     stream: S,
     tls: T,
-    has_hostname: bool,
+    hostname: Option<&str>,
     config: &Config,
 ) -> Result<(Client, Connection<S, T::Stream>), Error>
 where
@@ -94,7 +99,7 @@ where
         config.ssl_mode,
         config.ssl_negotiation,
         tls,
-        has_hostname,
+        hostname.is_some(),
     )
     .await?;
 
@@ -110,7 +115,7 @@ where
     };
 
     startup(&mut stream, config, &user).await?;
-    authenticate(&mut stream, config, &user).await?;
+    authenticate(&mut stream, config, &user, hostname).await?;
     let (process_id, secret_key, parameters) = read_info(&mut stream).await?;
 
     let (sender, receiver) = mpsc::unbounded();
@@ -160,6 +165,7 @@ async fn authenticate<S, T>(
     stream: &mut StartupStream<S, T>,
     config: &Config,
     user: &str,
+    hostname: Option<&str>,
 ) -> Result<(), Error>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -167,10 +173,12 @@ where
 {
     match stream.try_next().await.map_err(Error::io)? {
         Some(Message::AuthenticationOk) => {
+            config.check_auth(AuthMethod::None)?;
             can_skip_channel_binding(config)?;
             return Ok(());
         }
         Some(Message::AuthenticationCleartextPassword) => {
+            config.check_auth(AuthMethod::Password)?;
             can_skip_channel_binding(config)?;
 
             let pass = config
@@ -181,6 +189,7 @@ where
             authenticate_password(stream, pass).await?;
         }
         Some(Message::AuthenticationMd5Password(body)) => {
+            config.check_auth(AuthMethod::Md5)?;
             can_skip_channel_binding(config)?;
 
             let pass = config
@@ -192,11 +201,15 @@ where
             authenticate_password(stream, output.as_bytes()).await?;
         }
         Some(Message::AuthenticationSasl(body)) => {
-            authenticate_sasl(stream, body, config).await?;
+            return authenticate_sasl(stream, body, config).await;
+        }
+        Some(Message::AuthenticationGss) => {
+            config.check_auth(AuthMethod::Gss)?;
+            can_skip_channel_binding(config)?;
+            gss::authenticate(stream, config, hostname).await?;
         }
         Some(Message::AuthenticationKerberosV5)
         | Some(Message::AuthenticationScmCredential)
-        | Some(Message::AuthenticationGss)
         | Some(Message::AuthenticationSspi) => {
             return Err(Error::authentication(
                 "unsupported authentication method".into(),
@@ -207,6 +220,14 @@ where
         None => return Err(Error::closed()),
     }
 
+    authentication_ok(stream).await
+}
+
+async fn authentication_ok<S, T>(stream: &mut StartupStream<S, T>) -> Result<(), Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    T: AsyncRead + AsyncWrite + Unpin,
+{
     match stream.try_next().await.map_err(Error::io)? {
         Some(Message::AuthenticationOk) => Ok(()),
         Some(Message::ErrorResponse(body)) => Err(Error::db(body)),
@@ -250,22 +271,26 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
     T: TlsStream + Unpin,
 {
-    let password = config
-        .password
-        .as_ref()
-        .ok_or_else(|| Error::config("password missing".into()))?;
-
     let mut has_scram = false;
     let mut has_scram_plus = false;
+    let mut has_oauth = false;
     let mut mechanisms = body.mechanisms();
     while let Some(mechanism) = mechanisms.next().map_err(Error::parse)? {
         match mechanism {
             sasl::SCRAM_SHA_256 => has_scram = true,
             sasl::SCRAM_SHA_256_PLUS => has_scram_plus = true,
+            oauth::MECHANISM => has_oauth = true,
             _ => {}
         }
     }
 
+    if has_oauth && (config.uses_oauth() || !(has_scram || has_scram_plus)) {
+        config.check_auth(AuthMethod::OAuth)?;
+        can_skip_channel_binding(config)?;
+        return oauth::authenticate(stream, config).await;
+    }
+
+    config.check_auth(AuthMethod::Scram)?;
     let channel_binding = stream
         .inner
         .get_ref()
@@ -277,7 +302,12 @@ where
     let (channel_binding, mechanism) = if has_scram_plus {
         match channel_binding {
             Some(channel_binding) => (channel_binding, sasl::SCRAM_SHA_256_PLUS),
-            None => (sasl::ChannelBinding::unsupported(), sasl::SCRAM_SHA_256),
+            None if has_scram => (sasl::ChannelBinding::unsupported(), sasl::SCRAM_SHA_256),
+            None => {
+                return Err(Error::authentication(
+                    "SCRAM-PLUS needs channel binding".into(),
+                ));
+            }
         }
     } else if has_scram {
         match channel_binding {
@@ -292,14 +322,12 @@ where
         can_skip_channel_binding(config)?;
     }
 
+    let password = config
+        .password
+        .as_ref()
+        .ok_or_else(|| Error::config("password missing".into()))?;
     let mut scram = ScramSha256::new(password, channel_binding);
-
-    let mut buf = BytesMut::new();
-    frontend::sasl_initial_response(mechanism, scram.message(), &mut buf).map_err(Error::encode)?;
-    stream
-        .send(FrontendMessage::Raw(buf.freeze()))
-        .await
-        .map_err(Error::io)?;
+    send_sasl_initial(stream, mechanism, scram.message()).await?;
 
     let body = match stream.try_next().await.map_err(Error::io)? {
         Some(Message::AuthenticationSaslContinue(body)) => body,
@@ -312,12 +340,7 @@ where
         .update(body.data())
         .map_err(|e| Error::authentication(e.into()))?;
 
-    let mut buf = BytesMut::new();
-    frontend::sasl_response(scram.message(), &mut buf).map_err(Error::encode)?;
-    stream
-        .send(FrontendMessage::Raw(buf.freeze()))
-        .await
-        .map_err(Error::io)?;
+    send_auth_response(stream, scram.message()).await?;
 
     let body = match stream.try_next().await.map_err(Error::io)? {
         Some(Message::AuthenticationSaslFinal(body)) => body,
@@ -330,7 +353,41 @@ where
         .finish(body.data())
         .map_err(|e| Error::authentication(e.into()))?;
 
-    Ok(())
+    authentication_ok(stream).await
+}
+
+async fn send_sasl_initial<S, T>(
+    stream: &mut StartupStream<S, T>,
+    mechanism: &str,
+    data: &[u8],
+) -> Result<(), Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    T: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut buf = BytesMut::new();
+    frontend::sasl_initial_response(mechanism, data, &mut buf).map_err(Error::encode)?;
+    stream
+        .send(FrontendMessage::Raw(buf.freeze()))
+        .await
+        .map_err(Error::io)
+}
+
+// GSSResponse and SASLResponse use the same binary 'p' envelope without a trailing NUL.
+async fn send_auth_response<S, T>(
+    stream: &mut StartupStream<S, T>,
+    data: &[u8],
+) -> Result<(), Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+    T: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut buf = BytesMut::new();
+    frontend::sasl_response(data, &mut buf).map_err(Error::encode)?;
+    stream
+        .send(FrontendMessage::Raw(buf.freeze()))
+        .await
+        .map_err(Error::io)
 }
 
 async fn read_info<S, T>(

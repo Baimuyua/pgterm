@@ -1,5 +1,5 @@
 //! Compare plain data at the Python TokenList/generator boundary.
-use pgcli_sql_analysis::{ctes, tables};
+use pgterm_sql_analysis::{ctes, tables};
 use serde_json::{Value, json};
 
 fn replay(kind: &str, args: &[String]) -> Result<Value, String> {

@@ -128,6 +128,7 @@
 pub use crate::cancel_token::CancelToken;
 pub use crate::client::Client;
 pub use crate::config::Config;
+pub use crate::connect_raw::oauth::OAuthChallenge;
 pub use crate::connection::Connection;
 pub use crate::copy_in::CopyInSink;
 pub use crate::copy_out::CopyOutStream;
@@ -178,7 +179,11 @@ mod portal;
 mod prepare;
 mod query;
 pub mod row;
+#[cfg(feature = "pgcli-protocol-metadata")]
+mod row_limit;
 mod simple_query;
+#[cfg(feature = "pgcli-protocol-metadata")]
+pub use row_limit::with_simple_query_rows;
 #[cfg(feature = "runtime")]
 mod socket;
 mod statement;
@@ -253,6 +258,9 @@ pub enum AsyncMessage {
 pub enum SimpleQueryMessage {
     /// A row of data.
     Row(SimpleQueryRow),
+    /// Owned rows grouped by statement when using `with_simple_query_rows`.
+    #[cfg(feature = "pgcli-protocol-metadata")]
+    TextRows(Vec<Vec<Option<String>>>),
     /// A statement in the query has completed.
     ///
     /// The number of rows modified or selected is returned.

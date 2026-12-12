@@ -27,6 +27,11 @@ pub trait Highlighter: Send {
     /// Cursor position as byte offsets in the string
     fn highlight(&self, line: &str, cursor: usize) -> StyledText;
 
+    /// Final repaint, when cursor-dependent decorations should disappear.
+    fn highlight_submitted(&self, line: &str, cursor: usize) -> StyledText {
+        self.highlight(line, cursor)
+    }
+
     /// Returns `true` if an abbreviation should be expanded at the given cursor position
     /// (a byte offset into `line`), `false` if expansion should be suppressed
     ///

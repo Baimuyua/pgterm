@@ -2,7 +2,7 @@ use crate::{
     keys::Modes,
     sql::{Kind, tokens},
 };
-use pgcli_sql_literals::WORDS;
+use pgterm_sql_literals::WORDS;
 use reedline::{Completer, CompletionResult, Span, Suggestion};
 use std::{
     collections::BTreeMap,

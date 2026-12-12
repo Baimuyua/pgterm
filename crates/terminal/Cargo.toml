@@ -1,17 +1,17 @@
 [package]
-name = "pgcli-terminal"
+name = "pgterm-terminal"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Native interactive input for pgcli"
+description = "Native interactive input for pgterm"
 
 [dependencies]
-pgcli-sql-analysis.workspace = true
+pgterm-sql-analysis.workspace = true
 reedline = { path = "../../vendor/reedline", version = "0.53", default-features = false }
 nu-ansi-term = "0.50"
-pgcli-sql-literals.workspace = true
+pgterm-sql-literals.workspace = true
 chrono.workspace = true
 serde_json.workspace = true
 unicode-width.workspace = true

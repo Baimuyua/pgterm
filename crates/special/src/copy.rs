@@ -1,6 +1,6 @@
 use super::Output;
 use crate::catalog::db_error;
-use pgcli_sql_analysis::lexer::{Kind, tokenize};
+use pgterm_sql_analysis::lexer::{Kind, tokenize};
 use postgres::Client;
 use std::{
     fs::File,

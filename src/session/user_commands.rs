@@ -1,6 +1,6 @@
-//! Session and filesystem actions requested through a pgcli metacommand.
+//! Session and filesystem actions requested through a pgterm metacommand.
 use super::*;
-use pgcli_special::{Command as MetaCommand, NamedAction};
+use pgterm_special::{Command as MetaCommand, NamedAction};
 
 impl Session {
     pub(super) fn special(
@@ -18,8 +18,7 @@ impl Session {
         let action = match cmd.name {
             r"\q" | "exit" | "quit" | ":q" => return Ok(Flow::Quit),
             r"\c" => {
-                self.change_db(argument)?;
-                return Ok(Flow::Continue);
+                return self.change_db(argument);
             }
             r"\conninfo" => {
                 let host = self.conn.host.as_str();
@@ -44,6 +43,14 @@ impl Session {
                 String::new()
             }
             r"\refresh" => {
+                if self.virtual_database() {
+                    self.emit(sql, "Auto-completion refresh can't be started.", true)?;
+                    return Ok(Flow::Continue);
+                }
+                let casing = configured_path(self.config.main("casing_file"), "casing");
+                self.complete
+                    .reload_casing(&casing)
+                    .map_err(|e| e.to_string())?;
                 self.refresh_catalog();
                 "Auto-completion refresh started in the background.".into()
             }
@@ -88,7 +95,7 @@ impl Session {
                     "Output capture disabled".to_owned()
                 } else {
                     let path = config::expand(without_quotes(argument));
-                    if let Err(e) = append(&path, "") {
+                    if let Err(e) = open_append(&path) {
                         return self.command_error(sql, &e);
                     }
                     let path = std::path::absolute(path).map_err(|e| e.to_string())?;
@@ -103,7 +110,7 @@ impl Session {
                     "Logfile capture disabled".to_owned()
                 } else {
                     let path = config::expand(without_quotes(argument));
-                    if let Err(e) = append(&path, "") {
+                    if let Err(e) = open_append(&path) {
                         return self.command_error(sql, &e);
                     }
                     let path = std::path::absolute(path).map_err(|e| e.to_string())?;
@@ -135,18 +142,17 @@ impl Session {
                 }
             }
             r"\e" | r"\ef" | r"\ev" => {
-                let edited = match self.edit_command(cmd) {
-                    Ok(result) => result,
-                    Err(e) => return self.command_error(sql, &e),
-                };
-                return if let Some(edited) = edited {
-                    self.batch(&edited, interactive, nesting + 1)
-                } else {
-                    Ok(Flow::Continue)
+                return match self.edit_command(cmd) {
+                    Ok(text) if interactive => Ok(Flow::Edit(text)),
+                    Ok(_) => self.command_error(
+                        sql,
+                        "Edited SQL requires an interactive prompt. Nothing was executed.",
+                    ),
+                    Err(e) => self.command_error(sql, &e),
                 };
             }
             r"\n" | r"\np" | r"\ns" | r"\nd" | r"\ne" => {
-                match pgcli_special::named(cmd, self.config.section("named queries")) {
+                match pgterm_special::named(cmd, self.config.section("named queries")) {
                     Ok(NamedAction::Display(out)) => {
                         self.emit_special(sql, out)?;
                         return Ok(Flow::Continue);
@@ -155,7 +161,10 @@ impl Session {
                         if !self.settings.quiet && !title.is_empty() {
                             self.emit(sql, &title, false)?;
                         }
-                        return self.run_sql(&query, false, interactive);
+                        self.hide_sql = self.settings.quiet;
+                        let result = self.run_sql(&query, false, interactive);
+                        self.hide_sql = false;
+                        return result;
                     }
                     Ok(NamedAction::Save { name, sql: query }) => {
                         self.save_named(&name, Some(query))?;
@@ -170,11 +179,22 @@ impl Session {
                         }
                     }
                     Ok(NamedAction::Edit(name)) => {
-                        let query = self.config.get("named queries", &name).unwrap_or_default();
-                        if let Some(new) = edit_text(query, None)? {
-                            self.save_named(&name, Some(new))?;
+                        let existing = self.config.get("named queries", &name);
+                        let edited = edit_text(existing.unwrap_or_default(), None)?;
+                        let sql = edited.trim();
+                        if sql.is_empty() {
+                            format!("{name}: empty query, not saved.")
+                        } else if existing.is_some_and(|s| s.trim() == sql) {
+                            format!("{name}: no changes.")
+                        } else {
+                            let action = if existing.is_some() {
+                                "Saved"
+                            } else {
+                                "Created"
+                            };
+                            self.save_named(&name, Some(sql.to_owned()))?;
+                            format!("{name}: {action}")
                         }
-                        String::new()
                     }
                     Err(error) => return self.command_error(sql, &error),
                 }
@@ -191,8 +211,11 @@ impl Session {
                 };
                 return self.batch(&query, interactive, nesting + 1);
             }
+            _ if self.virtual_database() && !matches!(cmd.name, r"\h" | r"\?") => {
+                return self.command_error(sql,"This command requires a PostgreSQL catalog. Use SHOW HELP for PgBouncer commands.");
+            }
             _ => match self
-                .with_cancel(|session| pgcli_special::execute(&mut session.conn.client, cmd))
+                .with_cancel(|session| pgterm_special::execute(&mut session.conn.client, cmd))
             {
                 Ok(Some(outputs)) => {
                     for out in outputs {
@@ -203,11 +226,14 @@ impl Session {
                 Ok(None) => {
                     return self.command_error(sql, &format!("Command not found: {}", cmd.name));
                 }
-                Err(error) if error == "'pattern'" && cmd.name == r"\dx" => {
-                    eprintln!("{error}");
-                    return Ok(Flow::Stop);
+                Err(error) => {
+                    if self.conn.client.is_closed() {
+                        let conn = self.conn.reconnect()?;
+                        self.replace_connection(conn);
+                        println!("Reconnected!");
+                    }
+                    return self.command_error(sql, &error);
                 }
-                Err(error) => return self.command_error(sql, &error),
             },
         };
         self.emit(sql, &action, true)?;
@@ -219,7 +245,7 @@ impl Session {
         Ok(Flow::Stop)
     }
 
-    fn emit_special(&mut self, sql: &str, output: pgcli_special::Output) -> Result<(), String> {
+    fn emit_special(&mut self, sql: &str, output: pgterm_special::Output) -> Result<(), String> {
         self.emit_table(
             sql,
             &Table {
@@ -233,53 +259,60 @@ impl Session {
         )
     }
 
-    fn change_db(&mut self, argument: &str) -> Result<(), String> {
+    fn change_db(&mut self, argument: &str) -> Result<Flow, String> {
         let mut options = self.connection.clone();
-        if argument.is_empty() {
-            self.replace_connection(self.conn.reconnect()?);
+        let result = if argument.is_empty() {
+            self.conn.reconnect()
+        } else if let Some(dsn) = self.config.get("alias_dsn", argument) {
+            options.database = Some(dsn.into());
+            options.dsn_alias = Some(argument.into());
+            options.connect()
+        } else if argument.contains("://") || argument.contains('=') {
+            options.dsn_alias = None;
+            options.database = Some(argument.into());
+            options.connect()
         } else {
-            if let Some(dsn) = self.config.get("alias_dsn", argument) {
-                options.database = Some(dsn.into());
-                options.dsn_alias = Some(argument.into());
-            } else {
-                options.dsn_alias = None;
-                if argument.contains("://") || argument.contains('=') {
-                    options.database = Some(argument.into());
-                } else {
-                    let mut args = argument.split_whitespace();
-                    let set = |value: Option<&str>, prior: &str| {
-                        Some(value.filter(|v| *v != "-").unwrap_or(prior).to_owned())
-                    };
-                    options.database = set(args.next(), &self.conn.database);
-                    options.user = set(args.next(), &self.conn.user);
-                    options.host = set(args.next(), &self.conn.host);
-                    options.port = args
-                        .next()
-                        .filter(|s| *s != "-")
-                        .map(str::parse)
-                        .transpose()
-                        .map_err(|_| "invalid port number")?
-                        .or(Some(self.conn.port));
-                }
+            let args = shlex::split(argument).ok_or("invalid quoted database name")?;
+            if args.len() > 4 {
+                return Err("Usage: \\c [database [user [host [port]]]]".into());
             }
-            match options.connect() {
-                Ok(conn) => {
-                    self.connection = options;
-                    self.replace_connection(conn);
-                }
-                Err(error) => {
-                    eprintln!("{error}");
-                    println!("Previous connection kept");
-                    return Ok(());
-                }
+            let get = |idx: usize| {
+                args.get(idx)
+                    .map(String::as_str)
+                    .filter(|v| !matches!(*v, "-" | ""))
+            };
+            let db = get(0).unwrap_or(&self.conn.database);
+            let user = get(1).unwrap_or(&self.conn.user);
+            let host = get(2).unwrap_or(&self.conn.host);
+            let port = get(3)
+                .map(str::parse)
+                .transpose()
+                .map_err(|_| "invalid port number")?
+                .unwrap_or(self.conn.port);
+            if user == self.conn.user && host == self.conn.host && port == self.conn.port {
+                self.conn.switch_database(db)
+            } else {
+                options.connect_as(db, user, host, port, &self.conn)
+            }
+        };
+        match result {
+            Ok(conn) => {
+                self.connection = options;
+                self.replace_connection(conn);
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                println!("Previous connection kept");
+                return Ok(Flow::Stop);
             }
         }
-        self.refresh_catalog();
-        println!(
-            "You are now connected to database \"{}\" as user \"{}\"",
-            self.conn.database, self.conn.user
-        );
-        Ok(())
+        if !self.tuples {
+            println!(
+                "You are now connected to database \"{}\" as user \"{}\"",
+                self.conn.database, self.conn.user
+            );
+        }
+        Ok(Flow::Continue)
     }
 
     fn save_named(&mut self, name: &str, query: Option<String>) -> Result<(), String> {
@@ -306,16 +339,28 @@ impl Session {
         Ok(())
     }
 
-    fn edit_command(&mut self, cmd: &MetaCommand) -> Result<Option<String>, String> {
+    pub(super) fn edit_buffer(&self, text: &str) -> Result<Flow, String> {
+        edit_text(text, None).map(Flow::Edit)
+    }
+
+    fn edit_command(&mut self, cmd: &MetaCommand) -> Result<String, String> {
         if matches!(cmd.name, r"\ef" | r"\ev") {
             let name = cmd.pattern.as_str();
             if name.is_empty() {
                 return Err("A function or view name is required.".into());
             }
             let sql = if cmd.name == r"\ef" {
-                "SELECT pg_get_functiondef(to_regprocedure($1))"
+                if name.contains('(') {
+                    "SELECT pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure($1))"
+                } else {
+                    "SELECT pg_catalog.pg_get_functiondef(pg_catalog.to_regproc($1))"
+                }
             } else {
-                "SELECT 'CREATE OR REPLACE VIEW ' || to_regclass($1)::text || ' AS ' || pg_get_viewdef(to_regclass($1))"
+                "SELECT (CASE c.relkind WHEN 'm' THEN 'CREATE MATERIALIZED VIEW ' ELSE 'CREATE OR REPLACE VIEW ' END)
+                  || pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname)
+                  || ' AS ' || pg_catalog.pg_get_viewdef(c.oid)
+                  FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                  WHERE c.oid=pg_catalog.to_regclass($1) AND c.relkind IN ('m','v')"
             };
             let row = self
                 .conn
@@ -368,13 +413,13 @@ fn list_dir(path: &Path) -> io::Result<String> {
         .join("\n"))
 }
 
-fn edit_text(text: &str, path: Option<&Path>) -> Result<Option<String>, String> {
+fn edit_text(text: &str, path: Option<&Path>) -> Result<String, String> {
     let tmp = path.is_none().then(|| {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        env::temp_dir().join(format!("pgcli-{}-{nonce}.sql", std::process::id()))
+        env::temp_dir().join(format!("pgterm-{}-{nonce}.sql", std::process::id()))
     });
     let path = path.or(tmp.as_deref()).ok_or("Cannot create editor file")?;
     if tmp.is_some() {
@@ -390,7 +435,7 @@ fn edit_text(text: &str, path: Option<&Path>) -> Result<Option<String>, String> 
             .and_then(|mut f| f.write_all(text.as_bytes()))
             .map_err(|e| e.to_string())?;
     }
-    let edited = (|| {
+    let edited: Result<String, String> = (|| {
         let editor = env::var("PSQL_EDITOR")
             .or_else(|_| env::var("EDITOR"))
             .or_else(|_| env::var("VISUAL"))
@@ -405,6 +450,5 @@ fn edit_text(text: &str, path: Option<&Path>) -> Result<Option<String>, String> 
     if let Some(path) = tmp {
         let _ = fs::remove_file(path);
     }
-    let edited: String = edited?;
-    Ok((edited != text).then_some(edited))
+    edited.map(|s| s.trim_end().to_owned())
 }

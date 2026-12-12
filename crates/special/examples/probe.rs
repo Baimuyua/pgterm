@@ -1,5 +1,5 @@
 //! Local integration test adapter. The production CLI never invokes this tool.
-use pgcli_special::{NamedAction, Output, Settings, execute, named, parse};
+use pgterm_special::{NamedAction, Output, Settings, execute, named, parse};
 use postgres::{Config, NoTls};
 use serde_json::{Value, json};
 use std::io::{self, BufRead};

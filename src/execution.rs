@@ -1,6 +1,6 @@
-use pgcli::output::Table;
-use pgcli_sql_analysis::lexer::{Kind, tokens};
-use pgcli_terminal::Transaction;
+use crate::output::Table;
+use pgterm_sql_analysis::lexer::{Kind, tokens};
+use pgterm_terminal::Transaction;
 use postgres::{
     Client, SimpleQueryMessage,
     error::{DbError, ErrorPosition},
@@ -80,6 +80,31 @@ pub fn strip_leading_comments(sql: &str) -> &str {
     &sql[start..]
 }
 
+pub fn editor_suffix(sql: &str) -> Option<&str> {
+    let sql = sql.trim_end();
+    if !sql.ends_with(r"\e") {
+        return None;
+    }
+    let token = tokens(sql).last()?;
+    if token.text != r"\e" {
+        return None;
+    }
+    let before = sql[..token.start].trim();
+    (!before.is_empty() && !before.starts_with('\\')).then_some(before)
+}
+
+/// A disconnect during a write leaves its outcome unknown. Require explicit
+/// confirmation for modifying statements and for SELECTs that invoke functions.
+pub fn retryable(sql: &str) -> bool {
+    let mut words =
+        tokens(sql).filter(|t| !matches!(t.kind, Kind::Comment | Kind::Whitespace | Kind::Hint));
+    let Some(first) = words.next() else {
+        return false;
+    };
+    (first.is("SHOW") || first.is("SELECT"))
+        && !words.any(|t| t.text == "(" || t.is("INTO") || t.is("FOR") || t.text == ";")
+}
+
 pub fn vertical_suffix(sql: &str) -> (&str, bool) {
     if !sql.contains('\\') {
         return (sql, false);
@@ -94,12 +119,48 @@ pub fn vertical_suffix(sql: &str) -> (&str, bool) {
     }
 }
 
+/// Match the original SELECT-only row cap. Quoted text and comments cannot
+/// opt out of the limit. Never change the query sent to PostgreSQL.
+pub fn select_limit(sql: &str, limit: usize) -> Option<usize> {
+    if limit == 0 {
+        return None;
+    }
+    let mut parts =
+        tokens(sql).filter(|t| !matches!(t.kind, Kind::Whitespace | Kind::Comment | Kind::Hint));
+    if !parts.next()?.is("SELECT") {
+        return None;
+    }
+    (!parts.any(|t| t.kind == Kind::Word && t.is("LIMIT"))).then_some(limit)
+}
+
 pub fn query(
     client: &mut Client,
     sql: &str,
     status: &mut Transaction,
 ) -> Result<Vec<Table>, postgres::Error> {
-    let stream = match client.simple_query(sql) {
+    query_limited(client, sql, status, None)
+}
+
+fn decode_row(row: &postgres::SimpleQueryRow) -> Result<Vec<Option<String>>, postgres::Error> {
+    row.columns()
+        .iter()
+        .enumerate()
+        .map(|(i, col)| {
+            row.try_get(i)
+                .map(|cell| cell.map(|s| display_value(s, col.type_oid())))
+        })
+        .collect()
+}
+
+pub fn query_limited(
+    client: &mut Client,
+    sql: &str,
+    status: &mut Transaction,
+    limit: Option<usize>,
+) -> Result<Vec<Table>, postgres::Error> {
+    let stream = match tokio_postgres::with_simple_query_rows(limit, decode_row, || {
+        client.simple_query(sql)
+    }) {
         Ok(stream) => stream,
         Err(error) => {
             if client.is_closed() {
@@ -118,15 +179,8 @@ pub fn query(
                 current.headers = columns.iter().map(|c| c.name().to_owned()).collect();
                 current.types = columns.iter().map(|c| c.type_oid()).collect();
             }
-            SimpleQueryMessage::Row(row) => {
-                let cells = (0..row.len())
-                    .map(|i| {
-                        row.try_get(i)
-                            .map(|cell| cell.map(|s| display_value(s, current.types[i])))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                current.rows.push(cells);
-            }
+            SimpleQueryMessage::TextRows(rows) => current.rows = rows,
+            SimpleQueryMessage::Row(row) => current.rows.push(decode_row(&row)?),
             SimpleQueryMessage::CommandTag(tag, _) => {
                 current.status = tag;
                 results.push(std::mem::take(&mut current));
@@ -151,20 +205,6 @@ fn display_value(s: &str, oid: u32) -> String {
     match (oid, s) {
         (16, "t") => "True".into(),
         (16, "f") => "False".into(),
-        (1000, _) => {
-            let mut out = String::with_capacity(s.len());
-            // Boolean arrays contain only unquoted t/f/NULL values.
-            for token in s.split_inclusive(['{', '}', ',']) {
-                match token {
-                    "t}" => out.push_str("True}"),
-                    "t," => out.push_str("True,"),
-                    "f}" => out.push_str("False}"),
-                    "f," => out.push_str("False,"),
-                    _ => out.push_str(token),
-                }
-            }
-            out
-        }
         _ => s.to_owned(),
     }
 }
@@ -213,26 +253,44 @@ pub fn render_error(error: &postgres::Error, sql: &str, verbose: bool) -> String
 }
 
 fn verbose_error(e: &DbError) -> String {
-    let mut report = vec![
-        format!("Severity: {}", e.severity()),
-        format!("SQLSTATE code: {}", e.code().code()),
-        format!("Message: {}", e.message()),
-    ];
+    let mut report = vec![format!("Severity: {}", e.severity())];
+    if let Some(severity) = e.parsed_severity() {
+        report.push(format!("Severity (non-localized): {severity}"));
+    }
+    report.push(format!("SQLSTATE code: {}", e.code().code()));
+    report.push(format!("Message: {}", e.message()));
+    if let Some(detail) = e.detail() {
+        report.push(format!("Detail: {detail}"));
+    }
+    if let Some(hint) = e.hint() {
+        report.push(format!("Hint: {hint}"));
+    }
+    match e.position() {
+        Some(ErrorPosition::Original(position)) => report.push(format!("Position: {position}")),
+        Some(ErrorPosition::Internal { position, query }) => {
+            report.push(format!("Internal position: {position}"));
+            report.push(format!("Internal query: {query}"));
+        }
+        _ => (),
+    }
     for (label, field) in [
-        ("Detail", e.detail()),
-        ("Hint", e.hint()),
-        ("Context", e.where_()),
+        ("Where", e.where_()),
         ("Schema name", e.schema()),
         ("Table name", e.table()),
         ("Column name", e.column()),
         ("Data type name", e.datatype()),
         ("Constraint name", e.constraint()),
-        ("Source file", e.file()),
-        ("Source function", e.routine()),
+        ("File", e.file()),
     ] {
         if let Some(field) = field {
             report.push(format!("{label}: {field}"));
         }
+    }
+    if let Some(line) = e.line() {
+        report.push(format!("Line: {line}"));
+    }
+    if let Some(routine) = e.routine() {
+        report.push(format!("Routine: {routine}"));
     }
     report.join("\n")
 }
@@ -240,6 +298,40 @@ fn verbose_error(e: &DbError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_is_conservative_when_the_server_may_have_executed_a_statement() {
+        assert!(retryable("SELECT 42 FROM data"));
+        assert!(retryable("SHOW server_version"));
+        for statement in [
+            "INSERT INTO items VALUES (1)",
+            "UPDATE items SET paid = true",
+            "WITH d AS (DELETE FROM x RETURNING *) SELECT * FROM d",
+            "SELECT nextval('seq')",
+            "SELECT * FROM data FOR UPDATE",
+            "SELECT * INTO another FROM data",
+            "SELECT 1; DELETE FROM data",
+            "SHOW ALL; DELETE FROM data",
+        ] {
+            assert!(!retryable(statement), "{statement}");
+        }
+    }
+
+    #[test]
+    fn row_limit_uses_sql_tokens() {
+        for text in [
+            "SELECT 1 LIMIT 100",
+            "SELECT 1 lImIt\n10",
+            "UPDATE t SET x = 1 RETURNING x",
+        ] {
+            assert_eq!(select_limit(text, 2), None);
+        }
+        assert_eq!(
+            select_limit("SELECT 'LIMIT 1' /* LIMIT */ -- LIMIT", 2),
+            Some(2)
+        );
+        assert_eq!(select_limit("SELECT 1", 0), None);
+    }
 
     #[test]
     fn suffix_and_comment_detection_respect_sql_boundaries() {

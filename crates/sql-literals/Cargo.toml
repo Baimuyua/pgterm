@@ -1,11 +1,11 @@
 [package]
-name = "pgcli-sql-literals"
+name = "pgterm-sql-literals"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Embedded PostgreSQL vocabulary for pgcli completion and highlighting"
+description = "Embedded PostgreSQL vocabulary for pgterm completion and highlighting"
 
 [dependencies]
 indexmap = { version = "2", features = ["serde"] }

@@ -1,7 +1,8 @@
-//! PostgreSQL connection settings, authentication and transport for pgcli.
+//! PostgreSQL connection settings, authentication and transport for pgterm.
 #![forbid(unsafe_code)]
 
 mod auth;
+mod oauth;
 mod params;
 mod ssh;
 mod tls;
@@ -108,21 +109,43 @@ impl Connection {
     }
     /// Open a separate authenticated connection, without re-prompting for credentials.
     pub fn reconnect(&self) -> Result<Self, String> {
+        self.switch_database(&self.database)
+    }
+
+    /// Change only the database. Keep the resolved endpoint, transport policy,
+    /// credentials and the live tunnel, even for connections opened via a service.
+    pub fn switch_database(&self, database: &str) -> Result<Self, String> {
+        self.opener(database)()
+    }
+
+    /// Capture connection settings without blocking the editor on network I/O.
+    pub fn opener(
+        &self,
+        database: &str,
+    ) -> impl FnOnce() -> Result<Self, String> + Send + 'static + use<> {
         let mut config = self.config.clone();
-        let notices = capture_notices(&mut config);
-        let client = open(&config, self.connector.clone()).map_err(|e| describe(&e))?;
-        Ok(Self {
-            client,
-            config,
-            notices,
-            connector: self.connector.clone(),
-            host: self.host.clone(),
-            port: self.port,
-            user: self.user.clone(),
-            database: self.database.clone(),
-            service: self.service.clone(),
-            tunnel: self.tunnel.clone(),
-        })
+        let connector = self.connector.clone();
+        let (host, port, user) = (self.host.clone(), self.port, self.user.clone());
+        let database = database.to_owned();
+        let service = self.service.clone();
+        let tunnel = self.tunnel.clone();
+        move || {
+            config.dbname(&database);
+            let notices = capture_notices(&mut config);
+            let client = open(&config, connector.clone()).map_err(|e| describe(&e))?;
+            Ok(Self {
+                client,
+                config,
+                notices,
+                connector,
+                host,
+                port,
+                user,
+                database,
+                service,
+                tunnel,
+            })
+        }
     }
 }
 
@@ -235,6 +258,13 @@ fn driver_config(params: &Params) -> Result<Config, String> {
             | "sslcert"
             | "sslrootcert"
             | "sslkey"
+            | "sslcrl"
+            | "sslcrldir"
+            | "oauth_issuer"
+            | "oauth_client_id"
+            | "oauth_client_secret"
+            | "oauth_scope"
+            | "sslpassword"
             | "sslsni"
             | "ssl_min_protocol_version"
             | "ssl_max_protocol_version" => continue,
@@ -243,7 +273,11 @@ fn driver_config(params: &Params) -> Result<Config, String> {
             {
                 continue;
             }
-            "gssencmode" if value == "disable" => continue,
+            "gssencmode" if matches!(value.as_str(), "disable" | "prefer") => continue,
+            "gssencmode" if value == "require" => {
+                return Err("GSS transport encryption is unavailable".into());
+            }
+            "krbsrvname" | "require_auth" | "oauth_token" => {}
             "user"
             | "dbname"
             | "application_name"
@@ -272,6 +306,9 @@ fn driver_config(params: &Params) -> Result<Config, String> {
         dsn.push_str(&value.replace('\\', "\\\\").replace('\'', "\\'"));
         dsn.push_str("' ");
     }
+    if params.contains_key("oauth_issuer") && !params.contains_key("oauth_token") {
+        dsn.push_str("oauth_discovery=1 ");
+    }
     dsn.parse()
         .map_err(|_| "invalid PostgreSQL connection parameters".into())
 }
@@ -279,6 +316,39 @@ fn driver_config(params: &Params) -> Result<Config, String> {
 impl Options {
     pub fn connect(&self) -> Result<Connection, String> {
         let (params, service) = params::resolve(self)?;
+        self.connect_resolved(params, service)
+    }
+
+    /// An explicit identity or server change must not forward a prior login's
+    /// password or bearer token to the new endpoint.
+    pub fn connect_as(
+        &self,
+        database: &str,
+        user: &str,
+        host: &str,
+        port: u16,
+        old: &Connection,
+    ) -> Result<Connection, String> {
+        let (mut params, service) = params::resolve(self)?;
+        params.remove("password");
+        params.remove("oauth_token");
+        if host != old.host {
+            params.remove("hostaddr");
+        }
+        params.insert("host".into(), host.into());
+        params.insert("port".into(), port.to_string());
+        params.insert("dbname".into(), database.into());
+        params.insert("user".into(), user.into());
+        self.connect_resolved(params, service)
+    }
+
+    fn connect_resolved(
+        &self,
+        params: Params,
+        service: Option<String>,
+    ) -> Result<Connection, String> {
+        let mut params = params;
+        let oauth = oauth::prepare(&mut params)?;
         let base = driver_config(&params)?;
         let mut errors = vec![];
         let mut endpoints = endpoints(&params)?;
@@ -298,7 +368,7 @@ impl Options {
             let mut connector = if mode == SslMode::Disable {
                 None
             } else {
-                Some(tls::connector(&params, policy)?)
+                Some(tls::connector(&params, policy, !self.never_password)?)
             };
             config.host(&host).ssl_mode(mode);
             let tunnel = if let Some(url) = ssh::select(self, &host)? {
@@ -326,21 +396,47 @@ impl Options {
             };
             let user = params["user"].clone();
             let key = format!("{user}@{host}@{port}");
-            let mut password = params.get("password").filter(|s| !s.is_empty()).cloned();
-            if password.is_none() && self.force_password {
+            let mut password = params
+                .get("password")
+                .filter(|_| !oauth)
+                .filter(|s| !s.is_empty())
+                .cloned();
+            if !oauth && password.is_none() && self.force_password {
                 password = Some(auth::prompt(&user)?);
             }
-            if password.is_none() && self.keyring {
-                password = auth::keyring_get(&key);
+            if !oauth && password.is_none() && self.keyring {
+                password =
+                    auth::stored_password(&key, !params.contains_key("port"), auth::keyring_get);
             }
-            let secret = password
-                .clone()
-                .or_else(|| auth::passfile(&params, &host, port));
+            let secret = password.clone().or_else(|| {
+                if oauth {
+                    None
+                } else {
+                    auth::passfile(&params, &host, port)
+                }
+            });
             if let Some(pw) = secret {
                 config.password(pw);
             }
             let notices = capture_notices(&mut config);
             let mut result = open(&config, connector.clone());
+            if let Err(error) = &result
+                && oauth
+                && !params.contains_key("oauth_token")
+                && let Some(challenge) = oauth::challenge(error)
+            {
+                // Bind a token obtained for a server to that endpoint even
+                // when the original URI declared multiple load-balanced hosts.
+                params.insert("host".into(), host);
+                params.insert("port".into(), port.to_string());
+                if let Some(addr) = addr {
+                    params.insert("hostaddr".into(), addr.to_string());
+                } else {
+                    params.remove("hostaddr");
+                }
+                oauth::authorize(&mut params, Some(challenge))?;
+                return self.connect_resolved(params, service);
+            }
             if let Err(error) = &result
                 && let Some(next) = policy.fallback(error)
             {
@@ -348,7 +444,7 @@ impl Options {
                 connector = if next == SslMode::Disable {
                     None
                 } else {
-                    Some(tls::connector(&params, policy)?)
+                    Some(tls::connector(&params, policy, !self.never_password)?)
                 };
                 result = open(&config, connector.clone());
             }
@@ -356,7 +452,7 @@ impl Options {
                 e.code().is_some_and(|c| c.code() == "28P01")
                     || describe(e) == "no password supplied"
             });
-            if should_prompt && !self.never_password && std::io::stdin().is_terminal() {
+            if !oauth && should_prompt && !self.never_password && std::io::stdin().is_terminal() {
                 let pw = auth::prompt(&user)?;
                 config.password(&pw);
                 password = Some(pw);

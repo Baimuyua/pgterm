@@ -1,5 +1,5 @@
 use super::Output;
-use pgcli_sql_analysis::lexer::{Kind, tokenize};
+use pgterm_sql_analysis::lexer::{Kind, tokenize};
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::LazyLock};
 
@@ -44,11 +44,17 @@ pub fn parse(sql: &str) -> Option<Command> {
     let sql = sql.trim().trim_end_matches(';').trim_end();
     let (head, pattern) = sql.split_once(' ').unwrap_or((sql, ""));
     let name = head.trim().replace('+', "");
-    let entry = entries().find(|item| {
-        item.key == name || (!item.exact_case && item.key.eq_ignore_ascii_case(&name))
-    })?;
+    let canonical = if name == r"\doS" {
+        r"\doS"
+    } else {
+        entries()
+            .find(|item| {
+                item.key == name || (!item.exact_case && item.key.eq_ignore_ascii_case(&name))
+            })?
+            .canonical
+    };
     Some(Command {
-        name: entry.canonical,
+        name: canonical,
         pattern: pattern.trim().to_owned(),
         verbose: head.contains('+'),
     })

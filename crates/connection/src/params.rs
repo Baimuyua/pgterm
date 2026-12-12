@@ -32,6 +32,12 @@ const ENV_VARS: &[(&str, &str)] = &[
     ("PGLOADBALANCEHOSTS", "load_balance_hosts"),
     ("PGGSSENCMODE", "gssencmode"),
     ("PGREQUIREAUTH", "require_auth"),
+    ("PGKRBSRVNAME", "krbsrvname"),
+    ("PGOAUTH_TOKEN", "oauth_token"),
+    ("PGOAUTHISSUER", "oauth_issuer"),
+    ("PGOAUTHCLIENTID", "oauth_client_id"),
+    ("PGOAUTHCLIENTSECRET", "oauth_client_secret"),
+    ("PGOAUTHSCOPE", "oauth_scope"),
     ("PGCLIENTENCODING", "client_encoding"),
 ];
 
@@ -251,6 +257,11 @@ pub(crate) fn resolve(options: &Options) -> Result<(Params, Option<String>), Str
                 .ok_or_else(|| format!("service '{name}' was not found in {}", file.display()))?,
         );
     }
+    if service.is_some()
+        && let Some(user) = get("PGUSER")
+    {
+        params.insert("user".into(), user);
+    }
     if options.force_password {
         params.remove("password");
     }
@@ -295,7 +306,7 @@ pub(crate) fn resolve(options: &Options) -> Result<(Params, Option<String>), Str
     }
     params
         .entry("application_name".into())
-        .or_insert_with(|| "pgcli".into());
+        .or_insert_with(|| "pgterm".into());
     Ok((params, service))
 }
 

@@ -1,6 +1,13 @@
 use nu_ansi_term::{Color, Style};
 use unicode_width::UnicodeWidthChar;
 
+/// ANSI prefix for a pgclirc color setting. Unstyled output needs no reset.
+pub fn ansi_style(spec: &str) -> String {
+    let mut style = Style::default();
+    apply_style(&mut style, spec);
+    style.prefix().to_string()
+}
+
 pub(crate) fn configured_style(overrides: &[(String, String)], name: &str, default: &str) -> Style {
     let mut style = Style::default();
     apply_style(&mut style, default);
@@ -34,6 +41,17 @@ pub(crate) fn apply_style(style: &mut Style, spec: &str) {
 
 pub(crate) fn parse_color(value: &str) -> Option<Color> {
     let hex = value.trim_start_matches('#');
+    if value.starts_with('#')
+        && hex.len() == 3
+        && let Ok(color) = u16::from_str_radix(hex, 16)
+    {
+        let channel = |bits: u16| (bits & 0xf) as u8 * 17;
+        return Some(Color::Rgb(
+            channel(color >> 8),
+            channel(color >> 4),
+            channel(color),
+        ));
+    }
     if hex.len() == 6
         && let Ok(color) = u32::from_str_radix(hex, 16)
     {
@@ -43,18 +61,24 @@ pub(crate) fn parse_color(value: &str) -> Option<Color> {
             color as u8,
         ));
     }
-    match value.trim_start_matches("ansi") {
+    match hex.trim_start_matches("ansi") {
+        "default" => Some(Color::Default),
         "black" => Some(Color::Black),
-        "red" => Some(Color::Red),
-        "green" => Some(Color::Green),
-        "yellow" => Some(Color::Yellow),
-        "blue" => Some(Color::Blue),
-        "magenta" => Some(Color::Purple),
-        "cyan" => Some(Color::Cyan),
-        "white" => Some(Color::White),
-        "gray" => Some(Color::LightGray),
-        "brightblack" => Some(Color::DarkGray),
-        "brightwhite" => Some(Color::White),
+        "red" | "darkred" => Some(Color::Red),
+        "green" | "darkgreen" => Some(Color::Green),
+        "yellow" | "brown" => Some(Color::Yellow),
+        "blue" | "darkblue" => Some(Color::Blue),
+        "magenta" | "purple" => Some(Color::Purple),
+        "cyan" | "teal" => Some(Color::Cyan),
+        "gray" | "lightgray" => Some(Color::White),
+        "brightblack" | "darkgray" => Some(Color::DarkGray),
+        "brightred" => Some(Color::LightRed),
+        "brightgreen" => Some(Color::LightGreen),
+        "brightyellow" => Some(Color::LightYellow),
+        "brightblue" => Some(Color::LightBlue),
+        "brightmagenta" | "fuchsia" => Some(Color::LightPurple),
+        "brightcyan" | "turquoise" => Some(Color::LightCyan),
+        "white" | "brightwhite" => Some(Color::LightGray),
         _ => None,
     }
 }
@@ -90,4 +114,20 @@ pub(crate) fn write_cell(
         output.push_str(&cell);
     }
     used
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_output_styles_without_wrapping_the_text() {
+        assert_eq!(ansi_style(""), "");
+        assert_eq!(ansi_style("noinherit"), "");
+        assert_eq!(ansi_style("bold #00ff5f"), "\x1b[1;38;2;0;255;95m");
+        assert_eq!(ansi_style("bg:#848484"), "\x1b[48;2;132;132;132m");
+        assert_eq!(ansi_style("fg:#abf"), "\x1b[38;2;170;187;255m");
+        assert_eq!(ansi_style("fg:ansibrightred"), "\x1b[91m");
+        assert_eq!(ansi_style("bg:#ansiteal"), "\x1b[46m");
+    }
 }

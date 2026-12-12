@@ -1,4 +1,4 @@
-use pgcli_sql_analysis::lexer::{Kind, tokens};
+use pgterm_sql_analysis::lexer::{Kind, tokens};
 
 #[test]
 fn spans_borrow_the_original_text_across_unicode_and_multiline_tokens() {

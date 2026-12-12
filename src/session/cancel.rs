@@ -1,6 +1,6 @@
 //! Handle interruption without keeping a cancellation token for an idle session.
 use super::Session;
-use pgcli_connection::CancelToken;
+use pgterm_connection::CancelToken;
 use signal_hook::{
     consts::SIGINT,
     iterator::{Handle, Signals},
@@ -24,6 +24,8 @@ impl Session {
     }
 
     pub(super) fn cancel_message(&mut self) -> Result<(), String> {
+        self.diagnostics
+            .record(super::Level::Warning, format_args!("Query cancelled."));
         if self
             .config
             .boolean("destructive_warning_restarts_connection")

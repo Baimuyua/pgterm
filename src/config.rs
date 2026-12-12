@@ -13,11 +13,19 @@ pub struct Config {
 }
 
 pub fn directory() -> PathBuf {
-    env::var_os("XDG_CONFIG_HOME")
+    let root = env::var_os("XDG_CONFIG_HOME")
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".config"))
-        .join("pgcli")
+        .unwrap_or_else(|| home().join(".config"));
+    // Keep the existing configuration, casing and history together. A fresh
+    // installation or an explicitly created pgterm directory uses the new name.
+    let current = root.join(crate::cli::ROOT);
+    let legacy = root.join("pgcli");
+    if !current.exists() && legacy.is_dir() {
+        legacy
+    } else {
+        current
+    }
 }
 
 pub fn home() -> PathBuf {
@@ -39,9 +47,10 @@ pub fn filename(option: Option<&str>) -> PathBuf {
         .filter(|s| !s.is_empty())
         .map(expand)
         .or_else(|| {
-            env::var("PGCLIRC")
-                .ok()
-                .filter(|s| !s.is_empty())
+            ["PGTERMRC", "PGCLIRC"]
+                .into_iter()
+                .filter_map(|name| env::var(name).ok())
+                .find(|s| !s.is_empty())
                 .map(|s| expand(&s))
         })
         .unwrap_or_else(|| directory().join("config"))
@@ -252,7 +261,7 @@ impl Config {
         // Rename in the same directory so readers never see a partly written config.
         let tmp = self
             .file
-            .with_extension(format!("pgcli-{}.tmp", std::process::id()));
+            .with_extension(format!("pgterm-{}.tmp", std::process::id()));
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]

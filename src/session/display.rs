@@ -1,7 +1,7 @@
 //! Output routing to the terminal, log files and the external pager.
-use super::{Session, append, local_program};
-use pgcli::output::{Format, Table};
-use pgcli_special::Pager;
+use super::{Session, local_program, open_append};
+use crate::output::{Format, Table};
+use pgterm_special::Pager;
 use std::{
     io::{self, IsTerminal, Write},
     process::Stdio,
@@ -32,9 +32,9 @@ impl Session {
             max_field_width: self
                 .config
                 .main("max_field_width")
-                .parse::<usize>()
+                .parse::<isize>()
                 .ok()
-                .filter(|w| *w > 0),
+                .map(|w| w.unsigned_abs().max(3)),
             integer_format: self
                 .config
                 .get("data_formats", "decimal")
@@ -42,26 +42,41 @@ impl Session {
             float_format: self.config.get("data_formats", "float").unwrap_or_default(),
             date_formats: self.config.section("column_date_formats"),
         };
+        if let Some(colors) = self
+            .colors
+            .as_ref()
+            .filter(|_| self.output_file.is_none() && !self.tuples)
+        {
+            if let Some(path) = &self.log_file {
+                capture(
+                    path,
+                    if self.hide_sql { "" } else { sql },
+                    &format.render(table, sql),
+                    true,
+                )?;
+            }
+            return self.write_terminal(&format.render_styled(table, sql, Some(colors)));
+        }
         self.emit(sql, &format.render(table, sql), false)
     }
 
     pub(super) fn emit(&self, sql: &str, output: &str, direct: bool) -> Result<(), String> {
+        let query = if self.hide_sql { "" } else { sql };
         if let Some(path) = self
             .log_file
             .as_ref()
             .filter(|_| !direct && !sql.is_empty())
         {
-            let entry = format!(
-                "{}\n{sql}\n{output}\n\n",
-                chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%.6f")
-            );
-            append(path, &entry)?;
+            capture(path, query, output, true)?;
         }
         if let Some(path) = self.output_file.as_ref().filter(|_| !direct) {
-            let entry = format!("{sql}\n{output}\n\n");
-            append(path, &entry)?;
+            capture(path, query, output, false)?;
             return Ok(());
         }
+        self.write_terminal(output)
+    }
+
+    fn write_terminal(&self, output: &str) -> Result<(), String> {
         if output.is_empty() {
             return Ok(());
         }
@@ -92,6 +107,32 @@ impl Session {
             _ => Ok(()),
         }
     }
+}
+
+fn capture(
+    path: &std::path::Path,
+    query: &str,
+    output: &str,
+    timestamp: bool,
+) -> Result<(), String> {
+    let mut file = open_append(path)?;
+    // Don't build a second copy of potentially large query results.
+    let mut writer = io::BufWriter::new(&mut file);
+    (|| -> io::Result<()> {
+        if timestamp {
+            writeln!(
+                writer,
+                "{}",
+                chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%.6f")
+            )?;
+        }
+        if !query.is_empty() {
+            writeln!(writer, "{query}")?;
+        }
+        writeln!(writer, "{output}\n")?;
+        writer.flush()
+    })()
+    .map_err(|e| e.to_string())
 }
 
 fn output_fills_terminal(output: &str) -> bool {

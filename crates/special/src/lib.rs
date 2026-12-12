@@ -1,4 +1,4 @@
-//! pgcli's client-side commands, kept separate from the session and renderer.
+//! pgterm's client-side commands, kept separate from the session and renderer.
 #![forbid(unsafe_code)]
 
 mod catalog;
@@ -6,6 +6,7 @@ mod command;
 mod copy;
 mod describe;
 mod named;
+mod operators;
 mod settings;
 
 pub use command::{Command, commands, help, parse, watch};
@@ -47,7 +48,7 @@ pub fn execute(client: &mut Client, cmd: &Command) -> Result<Option<Vec<Output>>
         r"\?" | r"\h" => Ok(Some(vec![help(cmd)?])),
         r"\copy" => copy::run(client, &cmd.pattern).map(|out| Some(vec![out])),
         r"\d" if !cmd.pattern.is_empty() => describe::run(client, cmd).map(Some),
-        r"\do" => Err("Not Yet Implemented.".into()),
+        r"\do" | r"\doS" => operators::list(client, cmd).map(|out| Some(vec![out])),
         _ => catalog::run(client, cmd),
     }
 }

@@ -1,6 +1,6 @@
 use crate::{State, index::ObjectName, names::unquote};
-use pgcli_sql_analysis::utils::{WordCharacters, last_word};
-use pgcli_terminal::Candidate;
+use pgterm_sql_analysis::utils::{WordCharacters, last_word};
+use pgterm_terminal::Candidate;
 use std::{cmp::Reverse, ops::Range};
 
 #[derive(Default)]

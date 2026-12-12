@@ -1,4 +1,4 @@
-use pgcli::output::{Format, Table};
+use pgterm::output::{Format, Table};
 
 fn format(name: &str) -> Format<'_> {
     Format {

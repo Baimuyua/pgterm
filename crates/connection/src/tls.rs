@@ -1,10 +1,15 @@
 //! PostgreSQL transport preferences, trust roots and client identities.
+#[cfg(test)]
+mod handshake;
+mod identity;
+mod revocation;
 mod verification;
 use crate::params::{Params, home_file};
 use postgres::config::SslMode;
 use rustls::{
     ClientConfig, RootCertStore,
-    pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
+    client::WebPkiServerVerifier,
+    pki_types::{CertificateDer, pem::PemObject},
 };
 use std::{
     path::{Path, PathBuf},
@@ -67,7 +72,16 @@ pub(crate) fn mode(params: &Params, socket: bool) -> Result<Policy, String> {
     {
         return Err("sslnegotiation=direct requires sslmode=require or higher".into());
     }
-    Ok(if socket { Policy::Disable } else { requested })
+    if socket || requested == Policy::Disable {
+        return Ok(Policy::Disable);
+    }
+    // A failed revocation check must never trigger a plaintext retry.
+    if matches!(requested, Policy::Allow | Policy::Prefer)
+        && revocation::Sources::resolve(params)?.configured()
+    {
+        return Ok(Policy::VerifyCa);
+    }
+    Ok(requested)
 }
 
 fn certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>, String> {
@@ -114,7 +128,15 @@ fn roots(params: &Params) -> Result<Option<RootCertStore>, String> {
     ))
 }
 
-pub(crate) fn connector(params: &Params, policy: Policy) -> Result<MakeRustlsConnect, String> {
+pub(crate) fn connector(
+    params: &Params,
+    policy: Policy,
+    prompt: bool,
+) -> Result<MakeRustlsConnect, String> {
+    client_config(params, policy, prompt).map(MakeRustlsConnect::new)
+}
+
+fn client_config(params: &Params, policy: Policy, prompt: bool) -> Result<ClientConfig, String> {
     let versions = |key: &str, default| match params.get(key).map(String::as_str) {
         Some("TLSv1.2") => Ok(12),
         Some("TLSv1.3") => Ok(13),
@@ -133,15 +155,24 @@ pub(crate) fn connector(params: &Params, policy: Policy) -> Result<MakeRustlsCon
     // checked above, including the user-specified min/max ordering.
     let builder = ClientConfig::builder_with_protocol_versions(&versions);
     let roots = roots(params)?;
+    let crls = revocation::Sources::resolve(params)?.load()?;
+    if (matches!(policy, Policy::VerifyCa | Policy::VerifyFull) || !crls.is_empty())
+        && roots.as_ref().is_none_or(RootCertStore::is_empty)
+    {
+        return Err("root certificate file is required to verify the server certificate".into());
+    }
     let builder = match policy {
-        Policy::VerifyFull | Policy::VerifyCa
-            if roots.as_ref().is_none_or(RootCertStore::is_empty) =>
-        {
-            return Err(
-                "root certificate file is required to verify the server certificate".into(),
-            );
+        Policy::VerifyFull => {
+            let verifier = WebPkiServerVerifier::builder_with_provider(
+                Arc::new(roots.expect("checked above")),
+                builder.crypto_provider().clone(),
+            )
+            .with_crls(crls)
+            .enforce_revocation_expiration()
+            .build()
+            .map_err(|e| format!("invalid certificate verifier: {e}"))?;
+            builder.with_webpki_verifier(verifier)
         }
-        Policy::VerifyFull => builder.with_root_certificates(roots.expect("checked above")),
         Policy::Disable => return Err("TLS disabled".into()),
         _ => {
             let algorithms = builder.crypto_provider().signature_verification_algorithms;
@@ -150,6 +181,11 @@ pub(crate) fn connector(params: &Params, policy: Policy) -> Result<MakeRustlsCon
                 .with_custom_certificate_verifier(Arc::new(verification::WithoutHostname {
                     roots,
                     algorithms,
+                    crls: crls
+                        .iter()
+                        .map(|der| webpki::OwnedCertRevocationList::from_der(der).map(Into::into))
+                        .collect::<Result<_, _>>()
+                        .map_err(|e| format!("invalid certificate revocation list: {e}"))?,
                 }))
         }
     };
@@ -157,18 +193,8 @@ pub(crate) fn connector(params: &Params, policy: Policy) -> Result<MakeRustlsCon
         if let Some(cert) = identity_file(params, "sslcert", ".postgresql/postgresql.crt") {
             let key = identity_file(params, "sslkey", ".postgresql/postgresql.key")
                 .ok_or("missing client certificate key")?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                let f = key
-                    .metadata()
-                    .map_err(|e| format!("{}: {e}", key.display()))?;
-                if !f.is_file() || f.mode() & (if f.uid() == 0 { 0o037 } else { 0o077 }) != 0 {
-                    return Err("client private key file has group or world access".into());
-                }
-            }
-            let key = PrivateKeyDer::from_pem_file(&key)
-                .map_err(|e| format!("unable to read client private key: {e}"))?;
+            let key =
+                identity::private_key(&key, params.get("sslpassword").map(String::as_str), prompt)?;
             builder
                 .with_client_auth_cert(certificates(&cert)?, key)
                 .map_err(|e| e.to_string())?
@@ -188,7 +214,7 @@ pub(crate) fn connector(params: &Params, policy: Policy) -> Result<MakeRustlsCon
             _ => return Err("invalid sslsni".into()),
         };
     }
-    Ok(MakeRustlsConnect::new(config))
+    Ok(config)
 }
 
 #[cfg(test)]
@@ -203,6 +229,19 @@ mod tests {
         assert!(mode(&p, false).is_err());
         p.insert("sslmode".into(), "verify-full".into());
         p.insert("sslrootcert".into(), "/pgcli-test/missing/root.crt".into());
-        assert!(connector(&p, Policy::VerifyFull).is_err());
+        assert!(connector(&p, Policy::VerifyFull, false).is_err());
+    }
+
+    #[test]
+    fn revocation_requires_tls_and_a_readable_crl() {
+        for key in ["sslcrl", "sslcrldir"] {
+            let mut p = Params::from([(key.into(), "/pgcli-test/missing".into())]);
+            for mode_name in ["allow", "prefer"] {
+                p.insert("sslmode".into(), mode_name.into());
+                assert_eq!(mode(&p, false), Ok(Policy::VerifyCa));
+                assert_eq!(mode(&p, true), Ok(Policy::Disable));
+            }
+            assert!(revocation::Sources::resolve(&p).unwrap().load().is_err());
+        }
     }
 }

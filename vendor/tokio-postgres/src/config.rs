@@ -28,6 +28,10 @@ use std::time::Duration;
 use std::{error, fmt, iter, mem};
 use tokio::io::{AsyncRead, AsyncWrite};
 
+mod auth;
+pub(crate) use auth::AuthMethod;
+use auth::RequireAuth;
+
 /// Properties required of a session.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -113,6 +117,11 @@ pub enum Host {
 ///
 /// * `user` - The username to authenticate with. Defaults to the user executing this process.
 /// * `password` - The password to authenticate with.
+/// * `oauth_token` - An explicit OAuth bearer token. Requires TLS and OAUTHBEARER.
+/// * `oauth_discovery` - Set to 1 to request an OAuth challenge over TLS, without a token.
+/// * `krbsrvname` - The Kerberos service name for GSSAPI authentication. Defaults to postgres.
+/// * `require_auth` - A comma-separated allowlist of authentication methods, or a list with
+///     every method prefixed by ! to deny those methods.
 /// * `dbname` - The name of the database to connect to. Defaults to the username.
 /// * `options` - Command line options used to configure the server.
 /// * `application_name` - Sets the `application_name` parameter on the server.
@@ -220,6 +229,10 @@ pub enum Host {
 pub struct Config {
     pub(crate) user: Option<String>,
     pub(crate) password: Option<Vec<u8>>,
+    pub(crate) oauth_token: Option<std::sync::Arc<str>>,
+    pub(crate) oauth_discovery: bool,
+    pub(crate) krbsrvname: Option<String>,
+    require_auth: Option<RequireAuth>,
     pub(crate) dbname: Option<String>,
     pub(crate) options: Option<String>,
     pub(crate) application_name: Option<String>,
@@ -250,6 +263,10 @@ impl Config {
         Config {
             user: None,
             password: None,
+            oauth_token: None,
+            oauth_discovery: false,
+            krbsrvname: None,
+            require_auth: None,
             dbname: None,
             options: None,
             application_name: None,
@@ -573,6 +590,27 @@ impl Config {
             "password" => {
                 self.password(value);
             }
+            "oauth_token" => {
+                self.oauth_token(value)?;
+            }
+            "oauth_discovery" => {
+                let enabled = match value {
+                    "1" => true,
+                    "0" => false,
+                    _ => {
+                        return Err(Error::config_parse(Box::new(InvalidValue(
+                            "oauth_discovery",
+                        ))));
+                    }
+                };
+                self.oauth_discovery(enabled)?;
+            }
+            "krbsrvname" => {
+                self.krbsrvname(value)?;
+            }
+            "require_auth" => {
+                self.require_auth(value)?;
+            }
             "dbname" => {
                 self.dbname(value);
             }
@@ -736,7 +774,7 @@ impl Config {
 
     /// Connects to a PostgreSQL database over an arbitrary stream.
     ///
-    /// All of the settings other than `user`, `password`, `dbname`, `options`, and `application_name` name are ignored.
+    /// The caller supplies the transport. Set exactly one TCP host for GSSAPI authentication.
     pub async fn connect_raw<S, T>(
         &self,
         stream: S,
@@ -746,7 +784,13 @@ impl Config {
         S: AsyncRead + AsyncWrite + Unpin,
         T: TlsConnect<S>,
     {
-        connect_raw(stream, tls, true, self).await
+        // A caller-provided TLS connector may already know its peer's identity.
+        // GSSAPI, however, must have an explicit, unambiguous target name.
+        let hostname = match self.host.as_slice() {
+            [Host::Tcp(host)] => host.as_str(),
+            _ => "",
+        };
+        connect_raw(stream, tls, Some(hostname), self).await
     }
 }
 
@@ -761,7 +805,7 @@ impl FromStr for Config {
     }
 }
 
-// Omit password from debug output
+// Omit credentials from debug output.
 impl fmt::Debug for Config {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         struct Redaction {}
@@ -775,6 +819,13 @@ impl fmt::Debug for Config {
         config_dbg = config_dbg
             .field("user", &self.user)
             .field("password", &self.password.as_ref().map(|_| Redaction {}))
+            .field(
+                "oauth_token",
+                &self.oauth_token.as_ref().map(|_| Redaction {}),
+            )
+            .field("krbsrvname", &self.krbsrvname)
+            .field("oauth_discovery", &self.oauth_discovery)
+            .field("require_auth", &self.require_auth)
             .field("dbname", &self.dbname)
             .field("options", &self.options)
             .field("application_name", &self.application_name)

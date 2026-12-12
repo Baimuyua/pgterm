@@ -5,8 +5,12 @@ use clap::{
 };
 use std::{env, path::Path};
 
-pub const ROOT: &str = "pgcli";
-pub const USAGE: &str = "Usage: pgcli [OPTIONS] [DBNAME] [USERNAME]";
+pub const ROOT: &str = env!("CARGO_PKG_NAME");
+pub const USAGE: &str = concat!(
+    "Usage: ",
+    env!("CARGO_PKG_NAME"),
+    " [OPTIONS] [DBNAME] [USERNAME]"
+);
 
 pub fn command() -> Command {
     let mut cmd = Command::new(ROOT)
@@ -85,7 +89,7 @@ fn repr(value: &str) -> String {
 }
 
 pub fn usage_error(detail: &str) -> u8 {
-    eprintln!("{USAGE}\nTry 'pgcli --help' for help.\n\nError: {detail}");
+    eprintln!("{USAGE}\nTry '{ROOT} --help' for help.\n\nError: {detail}");
     2
 }
 
@@ -191,7 +195,7 @@ mod tests {
     #[test]
     fn host_and_repeated_commands() -> Result<(), clap::Error> {
         let m = command().try_get_matches_from([
-            "pgcli",
+            ROOT,
             "-h",
             "localhost",
             "-c",

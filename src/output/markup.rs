@@ -94,7 +94,16 @@ pub(super) fn markup(headers: &[Cow<'_, str>], rows: &[Vec<Cow<'_, str>>], name:
                     ("jira", true) => format!("|| {} ||", row.join(" || ")),
                     ("moinmoin", true) => format!("|| ''' {} ''' ||", row.join(" ''' || ''' ")),
                     ("moinmoin", false) => format!("||  {}  ||", row.join("  ||  ")),
-                    ("textile", true) => format!("|_. {} |", row.join(" |_. ")),
+                    ("textile", true) => format!("|_.  {} |", row.join(" |_. ")),
+                    ("textile", false) if !row.is_empty() => {
+                        let mut line = format!("| {}  |", row[0]);
+                        for cell in &row[1..] {
+                            line.push(' ');
+                            line.push_str(cell);
+                            line.push_str(" |");
+                        }
+                        line
+                    }
                     _ => format!("| {} |", row.join(" | ")),
                 });
             }

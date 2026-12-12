@@ -56,9 +56,9 @@ impl Validator for SqlValidator {
     }
 }
 
-const MENU: &str = "pgcli_completions";
+const MENU: &str = "pgterm_completions";
 pub(crate) const MENU_NAME: &str = MENU;
-fn bind(mut keys: Keybindings) -> Keybindings {
+fn bind(mut keys: Keybindings, wider: bool) -> Keybindings {
     for (n, name) in [(2, "smart"), (3, "multiline"), (4, "vi"), (5, "explain")] {
         keys.add_binding(
             KeyModifiers::NONE,
@@ -69,7 +69,10 @@ fn bind(mut keys: Keybindings) -> Keybindings {
     keys.add_binding(
         KeyModifiers::NONE,
         KeyCode::Tab,
-        Event::Multiple(vec![Event::Menu(MENU.into()), Event::MenuNext]),
+        Event::UntilFound(vec![
+            Event::IndentContinuation(4),
+            Event::Multiple(vec![Event::Menu(MENU.into()), Event::MenuNext]),
+        ]),
     );
     keys.add_binding(
         KeyModifiers::CONTROL,
@@ -84,19 +87,17 @@ fn bind(mut keys: Keybindings) -> Keybindings {
             KeyCode::Char('f'),
         ),
     ] {
-        keys.add_binding(
-            modifiers,
-            left,
-            Event::Multiple(vec![Event::Esc, Event::Left]),
-        );
-        keys.add_binding(
-            modifiers,
-            right,
-            Event::UntilFound(vec![
-                Event::HistoryHintComplete,
-                Event::Multiple(vec![Event::Esc, Event::Right]),
-            ]),
-        );
+        let mut back = vec![Event::Multiple(vec![Event::Esc, Event::Left])];
+        let mut forward = vec![
+            Event::HistoryHintComplete,
+            Event::Multiple(vec![Event::Esc, Event::Right]),
+        ];
+        if wider && modifiers == KeyModifiers::NONE {
+            back.insert(0, Event::MenuLeft);
+            forward.insert(0, Event::MenuRight);
+        }
+        keys.add_binding(modifiers, left, Event::UntilFound(back));
+        keys.add_binding(modifiers, right, Event::UntilFound(forward));
     }
     keys.add_binding(
         KeyModifiers::CONTROL,
@@ -124,16 +125,17 @@ pub(crate) struct PgKeys {
     after_esc: bool,
 }
 impl PgKeys {
-    pub fn new(modes: Modes, multiline_mode: MultilineMode) -> Self {
+    pub fn new(modes: Modes, settings: &crate::Settings) -> Self {
+        let bindings = |keys| bind(keys, settings.wider_completion_menu);
         Self {
             modes,
-            multiline_mode,
+            multiline_mode: settings.multiline_mode,
             after_esc: false,
-            emacs: Emacs::new(bind(default_emacs_keybindings())),
+            emacs: Emacs::new(bindings(default_emacs_keybindings())),
             vi: Vi::new(
-                bind(default_vi_insert_keybindings()),
-                bind(default_vi_normal_keybindings()),
-                bind(default_vi_visual_keybindings()),
+                bindings(default_vi_insert_keybindings()),
+                bindings(default_vi_normal_keybindings()),
+                bindings(default_vi_visual_keybindings()),
             ),
         }
     }
@@ -151,10 +153,8 @@ impl PgKeys {
             Event::Edit(vec![EditCommand::InsertNewline])
         }
     }
-}
-impl EditMode for PgKeys {
-    fn parse_event(&mut self, raw: ReedlineRawEvent) -> Event {
-        let parsed = self.active().parse_event(raw);
+
+    fn map_event(&mut self, parsed: Event) -> Event {
         let after_esc = std::mem::replace(&mut self.after_esc, parsed == Event::Esc);
         let nav = matches!(
             self.vi.edit_mode(),
@@ -173,22 +173,57 @@ impl EditMode for PgKeys {
             flag.fetch_xor(true, Relaxed);
             return Event::Repaint;
         }
-        if matches!(parsed, Event::Enter | Event::SubmitOrNewline) {
-            if after_esc && (!self.modes.vi() || self.multiline_mode == MultilineMode::Safe) {
-                return self.alt_enter();
-            }
-            return Event::UntilFound(vec![
-                Event::MenuAccept,
-                Event::Multiple(vec![Event::Esc, Event::Enter]),
-            ]);
+        if matches!(parsed, Event::Enter | Event::SubmitOrNewline)
+            && after_esc
+            && (!self.modes.vi() || self.multiline_mode == MultilineMode::Safe)
+        {
+            return self.alt_enter();
         }
+        // Reedline routes a plain Enter to history search, then the selected
+        // menu item, then the validator. A Multiple event bypasses search.
         parsed
+    }
+}
+impl EditMode for PgKeys {
+    fn parse_event(&mut self, raw: ReedlineRawEvent) -> Event {
+        let parsed = self.active().parse_event(raw);
+        self.map_event(parsed)
     }
     fn edit_mode(&self) -> PromptEditMode {
         if self.modes.vi() {
             self.vi.edit_mode()
         } else {
             self.emacs.edit_mode()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reverse_search_receives_an_unwrapped_enter() {
+        let mut keys = PgKeys::new(Modes::default(), &crate::Settings::default());
+        assert_eq!(keys.map_event(Event::SearchHistory), Event::SearchHistory);
+        assert_eq!(keys.map_event(Event::Enter), Event::Enter);
+        assert_eq!(keys.map_event(Event::Esc), Event::Esc);
+        assert_eq!(
+            keys.map_event(Event::Enter),
+            Event::Edit(vec![EditCommand::InsertNewline])
+        );
+    }
+
+    #[test]
+    fn tab_offers_blank_line_indent_before_completion_in_both_modes() {
+        for keys in [default_emacs_keybindings(), default_vi_insert_keybindings()] {
+            assert_eq!(
+                bind(keys, false).find_binding(KeyModifiers::NONE, KeyCode::Tab),
+                Some(Event::UntilFound(vec![
+                    Event::IndentContinuation(4),
+                    Event::Multiple(vec![Event::Menu(MENU.into()), Event::MenuNext]),
+                ]))
+            );
         }
     }
 }

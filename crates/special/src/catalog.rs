@@ -67,6 +67,10 @@ pub(crate) fn query(
 }
 
 pub(crate) fn patterns(pattern: &str) -> (Option<String>, Option<String>) {
+    split_patterns(pattern, false)
+}
+
+pub(crate) fn split_patterns(pattern: &str, operator: bool) -> (Option<String>, Option<String>) {
     let mut schema = None;
     let mut name = String::new();
     let mut quoted = false;
@@ -80,7 +84,7 @@ pub(crate) fn patterns(pattern: &str) -> (Option<String>, Option<String>) {
             '?' if !quoted => name.push('.'),
             c if !quoted && c.is_uppercase() => name.extend(c.to_lowercase()),
             c => {
-                if c == '$' || quoted && r"|*+?()[]{}.^\".contains(c) {
+                if c == '$' || (quoted || operator) && r"|*+?()[]{}.^\".contains(c) {
                     name.push('\\');
                 }
                 name.push(c);
@@ -290,32 +294,48 @@ fn function_source(client: &mut Client, cmd: &Command) -> Result<Output, String>
 }
 
 fn extension_details(client: &mut Client, cmd: &Command) -> Result<Vec<Output>, String> {
-    // pgspecial 2.2.1 _find_extensions raises KeyError("pattern") before
-    // contacting the server. Preserve its CLI diagnostic and transaction state.
-    if !cmd.pattern.is_empty() {
-        return Err("'pattern'".into());
-    }
-    let extensions = client
-        .query(
-            "SELECT extname,oid FROM pg_catalog.pg_extension ORDER BY 1,2",
-            &[],
-        )
-        .map_err(db_error)?;
-    if extensions.is_empty() {
+    // Fetch all matching objects in one round trip, including extensions
+    // which currently have no member objects.
+    let (_, pattern) = patterns(&cmd.pattern);
+    let rows = client.query(
+        "SELECT e.extname, pg_catalog.pg_describe_object(d.classid, d.objid, d.objsubid)
+         FROM pg_catalog.pg_extension e
+         LEFT JOIN pg_catalog.pg_depend d ON d.refclassid='pg_catalog.pg_extension'::pg_catalog.regclass
+           AND d.refobjid=e.oid AND d.deptype='e'
+         WHERE $1::text IS NULL OR e.extname ~ $1
+         ORDER BY 1, 2",
+        &[&pattern],
+    ).map_err(db_error)?;
+    if rows.is_empty() {
         return Ok(vec![Output::message(format!(
             "Did not find any extension named \"{}\".",
             cmd.pattern
         ))]);
     }
-    extensions.into_iter().map(|row| {
-        let name:&str=row.try_get(0).map_err(db_error)?;
-        let oid:u32=row.try_get(1).map_err(db_error)?;
-        let mut out=query(client,r#"SELECT pg_catalog.pg_describe_object(classid,objid,0) AS "Object description"
-            FROM pg_catalog.pg_depend WHERE refclassid='pg_catalog.pg_extension'::pg_catalog.regclass
-            AND refobjid=$1 AND deptype='e' ORDER BY 1"#,&[&oid])?;
-        out.title=format!("\nObjects in extension \"{name}\"");
-        Ok(out)
-    }).collect()
+    let mut outputs = Vec::new();
+    let mut current = None;
+    for row in &rows {
+        let name: &str = row.try_get(0).map_err(db_error)?;
+        if current != Some(name) {
+            outputs.push(Output {
+                title: format!("\nObjects in extension \"{name}\""),
+                headers: vec!["Object description".into()],
+                ..Output::default()
+            });
+            current = Some(name);
+        }
+        if let Some(description) = row.try_get::<_, Option<String>>(1).map_err(db_error)? {
+            outputs
+                .last_mut()
+                .unwrap()
+                .rows
+                .push(vec![Some(description)]);
+        }
+    }
+    for output in &mut outputs {
+        output.status = format!("SELECT {}", output.rows.len());
+    }
+    Ok(outputs)
 }
 
 fn config_details(

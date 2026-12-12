@@ -2,13 +2,15 @@ use crate::{
     Catalog, ConnectionInfo, DEFAULT_PROMPT, Modes, MultilineMode,
     completion::{CompletionSource, SourceAdapter, SqlCompleter},
     highlight::SqlHighlighter,
-    history::{HistoryHinter, append_history, read_history},
+    history::{HistoryHinter, append_history, find_ignoring_case, read_history},
     keys::{PgKeys, SqlValidator},
     menu::CompletionMenu,
     prompt::SqlPrompt,
     status::{ServerStatus, Toolbar},
 };
-use reedline::{FileBackedHistory, History, HistoryItem, Reedline, ReedlineMenu, Signal};
+use reedline::{
+    EditCommand, FileBackedHistory, History, HistoryItem, Reedline, ReedlineMenu, Signal,
+};
 use std::{io, path::PathBuf};
 
 pub struct Settings {
@@ -16,6 +18,8 @@ pub struct Settings {
     pub multiline_mode: MultilineMode,
     pub vi: bool,
     pub smart: bool,
+    pub wider_completion_menu: bool,
+    pub min_num_menu_lines: usize,
     pub show_toolbar: bool,
     pub auto_suggest: bool,
     pub history_file: Option<PathBuf>,
@@ -25,6 +29,7 @@ pub struct Settings {
     pub syntax_theme: String,
     pub syntax_colors: Vec<(String, String)>,
 }
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -32,6 +37,8 @@ impl Default for Settings {
             multiline_mode: MultilineMode::Psql,
             vi: false,
             smart: true,
+            wider_completion_menu: false,
+            min_num_menu_lines: 4,
             show_toolbar: true,
             auto_suggest: true,
             history_file: None,
@@ -80,7 +87,8 @@ impl Editor {
             .transpose()?
             .unwrap_or_default();
         let mut memory = FileBackedHistory::new(usize::max(100_000, entries.len() + 1))
-            .map_err(io::Error::other)?;
+            .map_err(io::Error::other)?
+            .with_substring_search(find_ignoring_case);
         let mut last_entry = None;
         for entry in entries {
             memory
@@ -97,22 +105,20 @@ impl Editor {
         };
         let mut engine = Reedline::create()
             .use_bracketed_paste(true)
+            .with_menu_reserve(settings.min_num_menu_lines.try_into().unwrap_or(u16::MAX))
             .with_history(Box::new(memory))
             .with_highlighter(Box::new(SqlHighlighter::new(
                 &settings.syntax_theme,
                 &settings.syntax_colors,
             )))
             .with_completer(completer)
-            .with_edit_mode(Box::new(PgKeys::new(
-                modes.clone(),
-                settings.multiline_mode,
-            )))
+            .with_edit_mode(Box::new(PgKeys::new(modes.clone(), &settings)))
             .with_validator(Box::new(SqlValidator(
                 modes.clone(),
                 settings.multiline_mode,
             )))
             .with_menu(ReedlineMenu::EngineCompleter(Box::new(
-                CompletionMenu::new(modes.clone(), &settings.syntax_colors),
+                CompletionMenu::new(modes.clone(), &settings),
             )));
         if settings.auto_suggest {
             engine = engine.with_hinter(Box::new(HistoryHinter::new(&settings.syntax_colors)));
@@ -146,6 +152,12 @@ impl Editor {
         self.settings.prompt = prompt;
     }
 
+    /// Prefill the next prompt without submitting it or adding it to history.
+    pub fn set_buffer(&mut self, text: String) {
+        self.engine
+            .run_edit_commands(&[EditCommand::Clear, EditCommand::InsertString(text)]);
+    }
+
     /// Returns one submitted buffer; SQL execution and transaction decisions
     /// belong to the caller. Ctrl-C never returns a partially typed statement.
     pub fn read(&mut self, info: &ConnectionInfo, refreshing: bool) -> io::Result<Input> {
@@ -168,5 +180,27 @@ impl Editor {
             Signal::CtrlD => Ok(Input::End),
             _ => Err(io::Error::other("unexpected terminal event")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefilled_sql_remains_editable_and_unsubmitted() {
+        let mut editor = Editor::new(Settings::default()).unwrap();
+        editor.set_buffer("select 1;".into());
+        editor.set_buffer("select '表'\nfrom demo;".into());
+        let engine = &mut editor.engine;
+        assert_eq!(engine.current_buffer_contents(), "select '表'\nfrom demo;");
+        assert_eq!(
+            engine.current_insertion_point(),
+            engine.current_buffer_contents().len()
+        );
+        engine.run_edit_commands(&[EditCommand::Backspace]);
+        assert_eq!(engine.current_buffer_contents(), "select '表'\nfrom demo");
+        assert_eq!(engine.history().count_all().unwrap(), 0);
+        assert!(editor.last_entry.is_none());
     }
 }

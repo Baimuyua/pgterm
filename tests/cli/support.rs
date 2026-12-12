@@ -39,7 +39,7 @@ impl Home {
     }
 
     pub fn cli(&self, postgres: bool) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_pgcli"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pgterm"));
         command
             .current_dir(&self.0)
             .env_clear()

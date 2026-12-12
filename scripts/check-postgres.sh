@@ -13,5 +13,10 @@ for _ in {1..60}; do
   sleep 1
 done
 docker exec "$container" pg_isready -h 127.0.0.1 -U postgres
-cargo test --locked -p pgcli-completion --test postgres -- --ignored
-cargo test --locked -p pgcli --test cli -- --ignored
+cargo test --locked -p pgterm-completion --test postgres -- --ignored
+cargo test --locked -p pgterm --test cli -- --ignored
+if [[ -n "${PGCLI_TEST_IPYTHON:-}" ]]; then
+  ./extensions/ipython/build.sh
+  export PGCLI_TEST_PYTHONPATH="${CARGO_TARGET_DIR:-$PWD/target}/ipython"
+  cargo test --locked -p pgterm --test ipython -- --ignored
+fi

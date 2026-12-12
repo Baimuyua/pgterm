@@ -1,6 +1,6 @@
 //! Exercise the editor end to end against a local PostgreSQL test database.
 //! No password, query, or result is passed through a shell or Python process.
-use pgcli_terminal::{ConnectionInfo, Editor, Input, Settings};
+use pgterm_terminal::{ConnectionInfo, Editor, Input, Settings};
 use postgres::{Config, NoTls, SimpleQueryMessage};
 use std::{env, error::Error, io, net::IpAddr, path::Path, time::Duration};
 
@@ -24,7 +24,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .port(port)
         .user(&user)
         .dbname(&database)
-        .application_name("pgcli-terminal-example")
+        .application_name("pgterm-terminal-example")
         .connect_timeout(Duration::from_secs(5));
     if let Ok(password) = env::var("PGPASSWORD") {
         cfg.password(password);

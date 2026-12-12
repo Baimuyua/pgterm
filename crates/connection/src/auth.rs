@@ -72,6 +72,22 @@ pub(crate) fn prompt(user: &str) -> Result<String, String> {
     rpassword::prompt_password(format!("Password for {user}: ")).map_err(|e| e.to_string())
 }
 
+/// Read the explicit key first. Older pgcli used an empty final component
+/// for a URI with no port. Never try that fallback on a non-default port.
+pub(crate) fn stored_password(
+    key: &str,
+    implicit_default_port: bool,
+    mut read: impl FnMut(&str) -> Option<String>,
+) -> Option<String> {
+    read(key).or_else(|| {
+        if implicit_default_port {
+            read(key.strip_suffix("5432")?)
+        } else {
+            None
+        }
+    })
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn keyring_get(key: &str) -> Option<String> {
     keyring::Entry::new("pgcli", key)
@@ -99,6 +115,21 @@ pub(crate) fn keyring_set(_: &str, _: &str) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn prefer_current_keys_and_restrict_legacy_fallback() {
+        let legacy = |s: &str| (s == "me@db@").then(|| String::from("old"));
+        assert_eq!(
+            stored_password("me@db@5432", true, legacy).as_deref(),
+            Some("old")
+        );
+        assert_eq!(stored_password("me@db@5432", false, legacy), None);
+        assert_eq!(stored_password("me@db@6000", true, legacy), None);
+        assert_eq!(
+            stored_password("me@db@5432", true, |s| Some(s.to_owned())).as_deref(),
+            Some("me@db@5432")
+        );
+    }
+
     #[test]
     fn escaped_delimiters_and_comments() {
         assert!(parse_line("#host:*:*:*:pass").is_none());

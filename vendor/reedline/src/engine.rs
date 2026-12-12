@@ -1142,6 +1142,13 @@ impl Reedline {
         self
     }
 
+    /// Reserve space below the cursor before a completion menu opens.
+    #[must_use]
+    pub fn with_menu_reserve(mut self, rows: u16) -> Self {
+        self.painter.menu_reserve = rows;
+        self
+    }
+
     /// A builder that enables reedline changing the cursor shape based on the current edit mode.
     /// The current implementation sets the cursor shape when drawing the prompt.
     /// Do not use this if the cursor shape is set elsewhere, e.g. in the terminal settings or by ansi escape sequences.
@@ -1960,6 +1967,7 @@ impl Reedline {
             | ReedlineEvent::ToEnd
             | ReedlineEvent::FirstHistory
             | ReedlineEvent::LeaveHistory
+            | ReedlineEvent::IndentContinuation(_)
             | ReedlineEvent::Multiple(_)
             | ReedlineEvent::None
             | ReedlineEvent::HistoryHintWordComplete
@@ -2090,20 +2098,17 @@ impl Reedline {
                         Ok(EventStatus::Handled)
                     })
             }
-            ReedlineEvent::MenuLeft => {
-                self.active_menu()
-                    .map_or(Ok(EventStatus::Inapplicable), |menu| {
-                        menu.menu_event(MenuEvent::MoveLeft);
-                        Ok(EventStatus::Handled)
-                    })
-            }
-            ReedlineEvent::MenuRight => {
-                self.active_menu()
-                    .map_or(Ok(EventStatus::Inapplicable), |menu| {
-                        menu.menu_event(MenuEvent::MoveRight);
-                        Ok(EventStatus::Handled)
-                    })
-            }
+            ReedlineEvent::MenuLeft | ReedlineEvent::MenuRight => self
+                .active_menu()
+                .filter(|menu| !menu.completes_while_typing() || menu.has_selection())
+                .map_or(Ok(EventStatus::Inapplicable), |menu| {
+                    menu.menu_event(if event == ReedlineEvent::MenuLeft {
+                        MenuEvent::MoveLeft
+                    } else {
+                        MenuEvent::MoveRight
+                    });
+                    Ok(EventStatus::Handled)
+                }),
             // These two spell out `active_menu()`, since that borrows all of `self` and
             // the painter has to stay reachable alongside the menu.
             ReedlineEvent::MenuPageNext => {
@@ -2167,6 +2172,16 @@ impl Reedline {
                 self.painter.clear_scrollback()?;
                 Ok(EventStatus::Handled)
             }
+            ReedlineEvent::IndentContinuation(width) => {
+                let buffer = self.editor.line_buffer();
+                let line = buffer.current_line_range();
+                if line.start == 0 || !buffer.get_buffer()[line].trim().is_empty() {
+                    return Ok(EventStatus::Inapplicable);
+                }
+                self.deactivate_menus();
+                self.run_edit_commands(&[EditCommand::InsertString(" ".repeat(width.into()))]);
+                Ok(EventStatus::Handled)
+            }
             ReedlineEvent::Enter => {
                 if self.menu_took_the_key(prompt)? {
                     return Ok(EventStatus::Handled);
@@ -2183,6 +2198,7 @@ impl Reedline {
                 match self.validator.as_mut().map(|v| v.validate(&buffer)) {
                     None | Some(ValidationResult::Complete) => Ok(self.submit_buffer(prompt)?),
                     Some(ValidationResult::Incomplete) => {
+                        self.deactivate_menus();
                         self.run_edit_commands(&[EditCommand::InsertNewline]);
 
                         Ok(EventStatus::Handled)
@@ -2699,6 +2715,7 @@ impl Reedline {
     ///
     /// This mode uses a separate prompt and handles keybindings slightly differently!
     fn enter_history_search(&mut self) {
+        self.deactivate_menus();
         self.history_cursor = HistoryCursor::new(
             HistoryNavigationQuery::SubstringSearch("".to_string()),
             self.get_history_session_id(),
@@ -3378,7 +3395,8 @@ impl Reedline {
             // Highlight matches
             let res_string = if use_ansi_coloring {
                 let match_highlighter = SimpleMatchHighlighter::new(substring);
-                let styled = match_highlighter.highlight(&res_string, 0);
+                let styled = match_highlighter
+                    .highlight_with_search(&res_string, self.history.substring_search());
                 styled.render_simple()
             } else {
                 escape_control(&res_string).into_owned()
@@ -3418,9 +3436,13 @@ impl Reedline {
         let cursor_position_in_buffer = self.editor.insertion_point();
         let buffer_to_paint = self.editor.get_buffer();
 
-        let mut styled_text = self
-            .highlighter
-            .highlight(buffer_to_paint, cursor_position_in_buffer);
+        let mut styled_text = if self.hide_hints {
+            self.highlighter
+                .highlight_submitted(buffer_to_paint, cursor_position_in_buffer)
+        } else {
+            self.highlighter
+                .highlight(buffer_to_paint, cursor_position_in_buffer)
+        };
         if let Some((from, to)) = self.editor.get_selection() {
             // With a cursor-cell style configured, the head cell gets it and
             // the selection style covers the rest of the range.

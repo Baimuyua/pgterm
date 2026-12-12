@@ -4,7 +4,7 @@ use crate::{
     names::{Settings, escape},
     rank::{Item, Matches},
 };
-use pgcli_sql_analysis::{
+use pgterm_sql_analysis::{
     meta::{FunctionMetadata, TableMetadata},
     tables::TableReference,
 };

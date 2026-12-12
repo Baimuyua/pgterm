@@ -1,7 +1,7 @@
 //! Test data independent of the recorded Python completion suite.
-use pgcli_completion::{Catalog, Completer, Relation, Settings};
-use pgcli_sql_analysis::meta::{ColumnMetadata, FunctionRow};
-use pgcli_terminal::CompletionSource;
+use pgterm_completion::{Catalog, Completer, Relation, Settings};
+use pgterm_sql_analysis::meta::{ColumnMetadata, FunctionRow};
+use pgterm_terminal::CompletionSource;
 use std::collections::HashMap;
 use std::{
     env, fs, io,

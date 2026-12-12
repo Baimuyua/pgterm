@@ -1,6 +1,6 @@
 //! Input submission rules for the editor.
 
-pub(crate) use pgcli_sql_analysis::lexer::{Kind, tokens};
+pub(crate) use pgterm_sql_analysis::lexer::{Kind, tokens};
 
 fn space(c: char) -> bool {
     c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)

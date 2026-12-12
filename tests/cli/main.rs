@@ -1,5 +1,8 @@
+mod compatibility;
 mod replay;
 mod support;
+#[cfg(unix)]
+mod terminal;
 
 use std::{fs, io::Write, process::Stdio};
 use support::Home;

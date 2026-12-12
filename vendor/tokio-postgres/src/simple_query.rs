@@ -47,6 +47,11 @@ pub async fn simple_query(client: &InnerClient, query: &str) -> Result<SimpleQue
         responses,
         columns: None,
         finished: false,
+        #[cfg(feature = "pgcli-protocol-metadata")]
+        limit: crate::row_limit::current().and_then(|policy| policy.limit),
+        #[cfg(not(feature = "pgcli-protocol-metadata"))]
+        limit: None,
+        retained: 0,
     })
 }
 
@@ -82,6 +87,8 @@ pin_project! {
         responses: Responses,
         columns: Option<Arc<[SimpleColumn]>>,
         finished: bool,
+        limit: Option<usize>,
+        retained: usize,
     }
 }
 
@@ -93,7 +100,19 @@ impl Stream for SimpleQueryStream {
         if *this.finished {
             return Poll::Ready(None);
         }
-        match ready!(this.responses.poll_next(cx)?) {
+        let message = loop {
+            let message = ready!(this.responses.poll_next(cx)?);
+            if let Some(limit) = *this.limit {
+                match &message {
+                    Message::DataRow(_) if *this.retained >= limit => continue,
+                    Message::DataRow(_) => *this.retained += 1,
+                    Message::RowDescription(_) => *this.retained = 0,
+                    _ => {}
+                }
+            }
+            break message;
+        };
+        match message {
             Message::CommandComplete(body) => {
                 let rows = extract_row_affected(&body)?;
                 #[cfg(feature = "pgcli-protocol-metadata")]
@@ -129,7 +148,9 @@ impl Stream for SimpleQueryStream {
                 *this.finished = true;
                 #[cfg(feature = "pgcli-protocol-metadata")]
                 {
-                    Poll::Ready(Some(Ok(SimpleQueryMessage::TransactionStatus(body.status()))))
+                    Poll::Ready(Some(Ok(SimpleQueryMessage::TransactionStatus(
+                        body.status(),
+                    ))))
                 }
                 #[cfg(not(feature = "pgcli-protocol-metadata"))]
                 {

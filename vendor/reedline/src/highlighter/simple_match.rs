@@ -26,28 +26,37 @@ impl Default for SimpleMatchHighlighter {
 
 impl Highlighter for SimpleMatchHighlighter {
     fn highlight(&self, line: &str, _cursor: usize) -> StyledText {
-        let mut styled_text = StyledText::new();
-        if self.query.is_empty() {
-            styled_text.push((self.neutral_style, line.to_owned()));
-        } else {
-            let mut next_idx: usize = 0;
-
-            for (idx, mat) in line.match_indices(&self.query) {
-                if idx != next_idx {
-                    styled_text.push((self.neutral_style, line[next_idx..idx].to_owned()));
-                }
-                styled_text.push((self.match_style, mat.to_owned()));
-                next_idx = idx + mat.len();
-            }
-            if next_idx != line.len() {
-                styled_text.push((self.neutral_style, line[next_idx..].to_owned()));
-            }
-        }
-        styled_text
+        self.highlight_with_search(line, crate::history::exact_substring)
     }
 }
 
 impl SimpleMatchHighlighter {
+    pub(crate) fn highlight_with_search(
+        &self,
+        mut line: &str,
+        search: crate::history::SubstringSearch,
+    ) -> StyledText {
+        let mut styled_text = StyledText::new();
+        if self.query.is_empty() {
+            styled_text.push((self.neutral_style, line.to_owned()));
+        } else {
+            while let Some(range) = search(line, &self.query) {
+                let Some(mat) = line.get(range.clone()).filter(|s| !s.is_empty()) else {
+                    break;
+                };
+                if range.start > 0 {
+                    styled_text.push((self.neutral_style, line[..range.start].to_owned()));
+                }
+                styled_text.push((self.match_style, mat.to_owned()));
+                line = &line[range.end..];
+            }
+            if !line.is_empty() {
+                styled_text.push((self.neutral_style, line.to_owned()));
+            }
+        }
+        styled_text
+    }
+
     /// Create a simple highlighter that styles every exact match of `query`.
     pub fn new(query: String) -> Self {
         Self {

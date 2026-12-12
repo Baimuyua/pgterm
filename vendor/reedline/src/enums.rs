@@ -1137,6 +1137,10 @@ pub enum ReedlineEvent {
     /// Handle enter event
     Enter,
 
+    /// Insert spaces only on a blank continuation line, otherwise let
+    /// the next action in an `UntilFound` binding run.
+    IndentContinuation(u16),
+
     /// Handle unconditional submit event
     Submit,
 
